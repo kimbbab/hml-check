@@ -304,7 +304,7 @@ def run_codex(a, rnd, accs=('A', 'B')):
                 # 파일 읽기·쓰기만 허용(작업 폴더 안 편집 자동 승인)
                 cmd = [claude, '-p', '--model', a.claude모델, '--permission-mode', 'acceptEdits', '--allowedTools', 'Read,Write,Edit,Glob,Grep', '--add-dir', DATA]
                 lf = open(os.path.join(LOG, f'{b}.{t}.log'), 'a', encoding='utf-8', errors='replace')
-                lf.write(f'\n===== {now()} 클로드 시작\n'); lf.flush()
+                lf.write(f'\n===== {now()} 클로드 시작(캡처)\n'); lf.flush()
                 p = subprocess.Popen(cmd, cwd=WORK, env=env, stdin=subprocess.PIPE, stdout=lf, stderr=subprocess.STDOUT)
                 p.stdin.write(PROMPT.format(agents=agents_name, b=b, t=t).encode('utf-8')); p.stdin.close()
                 running[(b, acc)] = (p, remaining(b, B[b], t), lf, time.time()); return
@@ -492,6 +492,26 @@ def step_a_only(S, recs):
             it['단계'] = '검증'; it['표본'] = bool(clean)
         n[it['단계']] = n.get(it['단계'], 0) + 1
     if n: logline(S, 'A 먼저: ' + ', '.join(f'{k} {v}' for k, v in n.items()))
+
+def step_claude_capfix(S, recs):
+    """12/12: 캡처 폴더를 못 읽던 Claude 판(로그에 '클로드 시작'만, '(캡처)' 없음)이 A만(깨끗)으로 확정한
+    캡처필요 문항 → 검증으로 되돌려 다른 AI가 캡처 보고 다시 봄."""
+    R = {r['key']: r for r in recs}; old = set()
+    for f in glob.glob(os.path.join(LOG, 'r1_묶음_*.A1.log')):
+        try: t = open(f, encoding='utf-8', errors='replace').read()
+        except Exception: continue
+        if '클로드 시작' in t and '클로드 시작(캡처)' not in t: old.add(os.path.basename(f).split('.')[0])
+    if not old: return
+    keys = set()
+    for b in old:
+        for x in (load(os.path.join(WORK, b + '.json')) or {}).get('items') or []: keys.add(x['key'])
+    n = 0
+    for k in keys:
+        it = S['items'].get(k)
+        if not it or k not in R or not R[k]['캡처필요'] or it.get('캡처재검'): continue
+        if it.get('단계') == '확정' and it.get('누가') == 'A만(깨끗)':
+            it['단계'] = '검증'; it['표본'] = False; it['캡처재검'] = True; n += 1
+    if n: logline(S, f'Claude 캡처 못 본 문항 검증으로 되돌림: {n}')
 
 def step_verify(S, recs):
     R = {r['key']: r for r in recs}; resv = collect('v'); n = {}; smp = S.setdefault('표본', {})
@@ -787,7 +807,7 @@ def cmd_돌리기(a):
     made = make_bundles(S, recs, 1, a.크기)
     if made: logline(S, f'1라운드 묶음 {made}개 새로 만듦')
     if bundles(1) and any(v['단계'] == '대기' for v in S['items'].values()): run_codex(a, 1, ('A',))
-    step_compare(S, recs, 1); step_a_only(S, recs); st_save(S)
+    step_compare(S, recs, 1); step_a_only(S, recs); step_claude_capfix(S, recs); st_save(S)
     made = make_bundles(S, recs, 'v', a.크기)
     if made: logline(S, f'B 검증 묶음 {made}개 새로 만듦')
     if bundles('v') and any(v['단계'] == '검증' for v in S['items'].values()): run_codex(a, 'v', ('B',))
