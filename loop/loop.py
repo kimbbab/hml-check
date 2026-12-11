@@ -186,6 +186,29 @@ AGENTS_2 = r"""# 검수 루프 2라운드 (Codex 작업 지시)
 - 상대가 찾은 문제점이 진짜인지 꼭 확인한다(놓친 것일 수 있음). 오탐이면 빼고 `메모`에 이유를 한 줄 적는다.
 이 폴더(루프\작업)의 일만 한다. 한 번에 묶음 하나, 결과 파일 하나. 인터넷·CMS 접속 금지. 끝까지 멈추지 않는다(5문항마다 저장).
 """ + COMMON
+AGENTS_H = r"""# 검수 루프 HML 단계 (Codex 작업 지시)
+이 폴더(루프\작업)의 일만 한다. 상위 폴더의 다른 AGENTS.md는 적용하지 않는다. 인터넷·CMS 접속 금지.
+각 문항은 두 검수자가 '원본 오류'(HML 원본 자체가 틀림)라고 같게 판단해 HTML을 이미 고친 문항이다.
+이제 한글(HML) 원본도 고친 HTML과 같아지도록 고치는 수정안(hml_edits)을 만든다.
+
+[입력] 묶음 파일 items 의 각 문항:
+- 원본오류: 고칠 점(위치, 내용, 근거, HTML edits)
+- HML: question(문제 파일)·explain(해답 파일)마다 '수식목록'(한글 수식 문법)과 '글'(수식 자리는 [수식n])
+- HTML고친뒤: 고친 HTML 글자(참고). 캡처: 원본 HML 그림(_Q 문제, _A 해답, 필요할 때만)
+
+[규칙]
+1. 원본오류에 적힌 점만 고친다. 다른 곳은 손대지 않는다. 고친 HTML과 뜻이 같아지게 한다.
+2. 수식이면 kind='eq': find = 그 칸 '수식목록'의 수식 하나를 글자 그대로 복사, to = 고친 전체 수식(한글 수식 문법: rm, it, bar, over, sqrt, TIMES, CDOT, `, ~ 등. LaTeX 쓰지 않음. 원래 표기 방식 그대로).
+   같은 수식이 목록에 여러 개면 nth = 앞에서 몇 번째인지(1부터). 하나뿐이면 nth=0.
+3. 수식 밖 글자면 kind='text': find = 그 칸 '글'의 수식 밖 부분 문자열, to = 바꿀 글. [수식n] 표시와 줄바꿈은 find·to에 넣지 않는다.
+   가능하면 앞뒤 글자를 조금 붙여 그 칸에서 1번만 나오게 한다. 그래도 여러 번이면 nth(1부터, [수식n] 안은 세지 않음).
+4. slot: 문제·선지는 question, 정답·풀이는 explain. 실제로 그 글/수식이 있는 칸을 고른다. to는 비우지 않는다(지우기는 못 함).
+5. verdict: '수정'(hml_edits 있음) / '수정 불필요'(HML이 이미 맞음) / '판단불가'(못 찾음, 그림·표 안 글자, 확실하지 않음). 추측으로 고치지 않는다.
+6. 평행 기호는 // 로 쓴다.
+
+[결과] 결과 파일 "items"에 key로: {"verdict":"수정"|"수정 불필요"|"판단불가","hml_edits":[{"slot":"question"|"explain","kind":"eq"|"text","find":"...","to":"...","nth":0,"why":"..."}],"note":"60자 이내"}
+- 결과 파일이 있으면 이어 한다. 5문항마다 저장. 끝까지 멈추지 않고 묻지 않는다.
+"""
 PROMPT = ('이 폴더의 {agents}를 따른다(상위 폴더의 다른 AGENTS.md는 무시). {b} 끝까지 해 줘. 묶음 파일은 {b}.json, '
           '결과 파일은 결과/{b}.{t}.json. 남은 문항이 0이 될 때까지 멈추지 말고 5문항마다 저장하면서 계속한다. 사용자에게 묻지 않는다.')
 
@@ -204,6 +227,7 @@ def make_bundles(S, recs, rnd, size):
         for x in (load(f) or {}).get('items') or []: have.add(x['key'])
     R = {r['key']: r for r in recs}
     if rnd == 1: todo = [k for k, v in S['items'].items() if v['단계'] == '대기' and k not in have]
+    elif rnd == 'h': todo = [k for k, v in S['items'].items() if hml_target(v) and k not in have and k in R]
     else: todo = [k for k, v in S['items'].items() if v['단계'] == '2라운드' and k not in have]
     if not todo: return 0
     used = [int(m.group(1)) for f in glob.glob(os.path.join(WORK, pre + '*.json')) for m in [re.search(r'_(\d+)\.json$', f)] if m]
@@ -212,6 +236,7 @@ def make_bundles(S, recs, rnd, size):
         items = []
         for k in todo[i:i + size]:
             r = R[k]
+            if rnd == 'h': items.append(hml_item(S['items'][k], r)); continue
             x = {key: r[key] for key in ('key', 'no', 'itemId', 'html', 'raw', 'hml', '캡처필요', '규칙힌트')}
             x['captures'] = r['captures'] if r['캡처필요'] else {}
             x['캡처있음(필요하면)'] = r['captures']
@@ -224,7 +249,7 @@ def make_bundles(S, recs, rnd, size):
 def bundles(rnd):
     out = {}
     for f in glob.glob(os.path.join(WORK, f'r{rnd}_묶음_*.json')):
-        m = re.search(r'(r\d_묶음_\d+)\.json$', f)
+        m = re.search(r'(r\w_묶음_\d+)\.json$', f)
         if m: out[m.group(1)] = [t['key'] for t in (load(f) or {}).get('items') or []]
     return out
 def rpath(b, t): return os.path.join(RES, f'{b}.{t}.json')
@@ -235,9 +260,10 @@ def remaining(b, keys, t): g = got(b, t); return sum(1 for k in keys if k not in
 def run_codex(a, rnd):
     codex = a.codex or shutil.which('codex') or shutil.which('codex.cmd')
     if not codex: sys.exit('codex 명령을 찾지 못했습니다(PATH 확인).')
-    agents_name = f'AGENTS_{rnd}라운드.md'
-    open(os.path.join(WORK, agents_name), 'w', encoding='utf-8').write(AGENTS_1 if rnd == 1 else AGENTS_2)
-    open(os.path.join(WORK, 'AGENTS.md'), 'w', encoding='utf-8').write(AGENTS_1 if rnd == 1 else AGENTS_2)
+    agents_name = 'AGENTS_HML.md' if rnd == 'h' else f'AGENTS_{rnd}라운드.md'
+    AG = AGENTS_H if rnd == 'h' else (AGENTS_1 if rnd == 1 else AGENTS_2)
+    open(os.path.join(WORK, agents_name), 'w', encoding='utf-8').write(AG)
+    open(os.path.join(WORK, 'AGENTS.md'), 'w', encoding='utf-8').write(AG)
     os.makedirs(RES, exist_ok=True); os.makedirs(LOG, exist_ok=True)
     try: HELP = subprocess.run([codex, 'exec', '--help'], capture_output=True, timeout=60).stdout.decode('utf-8', 'replace')
     except Exception: HELP = ''
@@ -253,7 +279,7 @@ def run_codex(a, rnd):
     todo = [(b, acc) for b in sorted(B) for acc in ('A', 'B') if remaining(b, B[b], tagof(acc)) > 0]
     slots = {'A': a.창, 'B': a.창}; stopped = set(); running = {}; noprog = {}
     total = len(todo)
-    print(f'{rnd}라운드: 묶음 {len(B)}개 × A·B = 일감 {total}개 · 모델 {a.모델} · 강도 {a.강도}')
+    print(f'{"HML" if rnd == "h" else rnd}라운드: 묶음 {len(B)}개 × A·B = 일감 {total}개 · 모델 {a.모델} · 강도 {a.강도}')
     def start(b, acc):
         env = dict(os.environ); home = accounts[acc]
         if home: env['CODEX_HOME'] = home
@@ -525,6 +551,70 @@ def step_human_page(S, recs):
     open(p, 'w', encoding='utf-8').write(PAGE.replace('__DATA__', data))
     return len(items)
 
+# ───────── HML 수정 단계 (형순 님 12/11: 원본 오류는 한글 편집기도 고침) ─────────
+def parse_hml(path):
+    """HML → {'eqs': 수식 목록, 'text': 글(수식 자리는 [수식n])}"""
+    try: b = open(path, 'rb').read()
+    except Exception: return None
+    t = b.decode('utf-16') if b[:2] in (b'\xff\xfe', b'\xfe\xff') else b.decode('utf-8', 'replace')
+    body = t[t.find('<BODY'):] if '<BODY' in t else t
+    eqs, out = [], []
+    for m in re.finditer(r'<CHAR\b[^>]*/>|<CHAR\b[^>]*>(.*?)</CHAR>|<EQUATION\b.*?<SCRIPT[^>]*>(.*?)</SCRIPT>.*?</EQUATION>|</P>', body, re.S):
+        if m.group(2) is not None: eqs.append(html.unescape(m.group(2))); out.append(f'[수식{len(eqs)}]')
+        elif m.group(1) is not None: out.append(html.unescape(re.sub(r'<[^>]+>', '', m.group(1))))
+        elif m.group(0).startswith('</P'): out.append('\n')
+    return {'eqs': eqs, 'text': re.sub(r'\n\s*\n+', '\n', ''.join(out)).strip()}
+
+def hml_parsed(r):
+    fd = os.path.join(DATA, r['folder'], 'hml')
+    return {'question': parse_hml(os.path.join(fd, f"{r['itemId']}_Q.hml")), 'explain': parse_hml(os.path.join(fd, f"{r['itemId']}_A.hml"))}
+
+def hml_target(it):
+    return it.get('단계') == '확정' and it.get('원본오류') and it.get('결과') == '수정' and not it.get('HML') and it.get('누가') != '사람'
+
+def hml_item(it, r):
+    iss = [x for x in (norm_issue(y) for y in ((it.get('A') or {}).get('문제점') or [])) if x and x['구분'] == '원본 오류']
+    after, _ = apply(r['raw'], it.get('edits') or [])
+    return {'key': r['key'], 'no': r['no'], 'itemId': r['itemId'], '원본오류': iss, 'HML': hml_parsed(r),
+            'HTML고친뒤': {k: h2t(v) for k, v in after.items()}, 'captures': r['captures']}
+
+_nz = lambda x: re.sub(r'\s+', '', str(x or ''))
+def check_hml(H, hed):
+    bad = []
+    for e in hed:
+        h = H.get(e.get('slot'))
+        if not h: bad.append(f'{e.get("slot")}: HML 못 읽음'); continue
+        f, nth = e.get('find') or '', int(e.get('nth') or 0)
+        if e.get('kind') == 'eq': n = sum(1 for q in h['eqs'] if _nz(q) == _nz(f))
+        else:
+            if '\n' in f or '\n' in str(e.get('to') or ''): bad.append('글자에 줄바꿈'); continue
+            n = re.sub(r'\[수식\d+\]', '\u0000', h['text']).count(f) if f else 0
+        if n == 0: bad.append(f'{e.get("slot")} "{f[:30]}": 없음')
+        elif n > 1 and not (1 <= nth <= n): bad.append(f'{e.get("slot")} "{f[:30]}": {n}곳(nth 필요)')
+        if _nz(f) == _nz(e.get('to')): bad.append('바뀌는 것 없음')
+        if not str(e.get('to') or '').strip(): bad.append('지우기 수정은 못 함')
+    return bad
+
+def hml_norm(v):
+    if not isinstance(v, dict): return None
+    eds = [{'slot': str(e.get('slot')), 'kind': 'eq' if e.get('kind') == 'eq' else 'text', 'find': str(e.get('find') or ''), 'to': str(e.get('to') or ''),
+            'nth': int(e.get('nth') or 0), 'why': str(e.get('why') or '')} for e in v.get('hml_edits') or [] if isinstance(e, dict)]
+    return {'verdict': str(v.get('verdict') or ''), 'edits': eds, 'sig': sorted((e['slot'], e['kind'], _nz(e['find']), _nz(e['to']), e['nth']) for e in eds)}
+
+def step_hml_compare(S, recs):
+    R = {r['key']: r for r in recs}; res = collect('h'); n = {}
+    for k, it in S['items'].items():
+        if not hml_target(it) or k not in res or set(res[k]) != {'A', 'B'} or k not in R: continue
+        a, b = hml_norm(res[k]['A']), hml_norm(res[k]['B'])
+        if a and b and a['verdict'] == b['verdict'] == '수정' and a['sig'] == b['sig']:
+            bad = check_hml(hml_parsed(R[k]), a['edits'])
+            it['HML'] = {'st': '확정', 'edits': a['edits']} if not bad else {'st': '직접', 'why': '; '.join(bad)}
+        elif a and b and a['verdict'] == b['verdict'] == '수정 불필요': it['HML'] = {'st': '불필요'}
+        else: it['HML'] = {'st': '직접', 'why': f'A {a and a["verdict"]} / B {b and b["verdict"]}' + (' · 수정안 다름' if a and b and a['verdict'] == b['verdict'] else '')}
+        it['HML']['A'] = res[k]['A']; it['HML']['B'] = res[k]['B']
+        n[it['HML']['st']] = n.get(it['HML']['st'], 0) + 1
+    if n: logline(S, 'HML 단계: ' + ', '.join(f'{k} {v}' for k, v in n.items()))
+
 # ───────── 결과 ─────────
 CMS_ITEM = 'https://itemcms.dongahub.com/item/all/detail.donga?itemId='
 CMP_PAGE = r"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>수정 비교</title>
@@ -581,6 +671,8 @@ def step_output(S, recs):
                     'edits': [dict(e, src=e.get('src', 'AI')) for e in it.get('edits') or []], 'before': r['raw'], 'after': after, 'bad': bad,
                     'issues': [], 'hml': [], 'orig': False, 'note': (it.get('큰수정') + ' · ' if it.get('큰수정') else '') + it.get('누가', ''),
                     'big': it.get('큰수정', ''), 'answer_changed': it.get('큰수정') == '정답 바뀜',
+                    'hml': [dict({e['kind']: e['find']}, slot=e['slot'], to=e['to'], nth=e['nth'], why=e['why']) for e in ((it.get('HML') or {}).get('edits') or [])] if (it.get('HML') or {}).get('st') == '확정' else [],
+                    'hml_state': (it.get('HML') or {}).get('st', '대기' if hml_target(it) else ''),
                     'capQ': os.path.relpath(r['captures'].get('Q', ''), os.path.dirname(HERE)) if r['captures'].get('Q') else '',
                     'capA': os.path.relpath(r['captures'].get('A', ''), os.path.dirname(HERE)) if r['captures'].get('A') else ''})
     save(os.path.join(HERE, '수정본_루프.json'), {'made': now(), 'from': 'loop', 'items': out})
@@ -596,16 +688,20 @@ def step_output(S, recs):
         lines.append(f'큰 수정(정답 바뀜·문제/풀이 내용) {len(bigs)}문항 — 반영 전 보기 권함:')
         order = {'정답 바뀜': 0, '문제 내용': 1, '풀이 내용': 2}
         for r, b in sorted(bigs, key=lambda x: order[x[1]]): lines.append(f'  [{b}] {r["sname"]} {r["no"]}번 ({r["itemId"]})')
+    hc = {}
+    for it in S['items'].values():
+        if it.get('HML'): hc[it['HML']['st']] = hc.get(it['HML']['st'], 0) + 1
+    if hc: lines.append('HML(한글 편집기) 수정: ' + ', '.join(f'{k} {v}' for k, v in hc.items()) + ' (확정은 수정본_루프.json hml, 직접은 루프_결과.csv)')
     nb, na = step_cmp_page(S, R)
     if na: lines.append(f'수정 비교 화면: 수정비교.html (큰 수정 {nb} · 전체 {na}, 제목 누르면 CMS 문항)')
     hp = os.path.join(HERE, '사람고르기.html')
     if os.path.exists(hp): lines.append('사람이 볼 것: 사람고르기.html')
     open(os.path.join(HERE, '루프_요약.txt'), 'w', encoding='utf-8').write('\n'.join(lines) + '\n')
     with open(os.path.join(HERE, '루프_결과.csv'), 'w', encoding='utf-8-sig', newline='') as fp:
-        w = csv.writer(fp); w.writerow(['시험지', '번호', '문항ID', '단계', '결과', '누가', '이유', '고칠 곳 수', '원본 오류(HML도 확인)', '큰 수정'])
+        w = csv.writer(fp); w.writerow(['시험지', '번호', '문항ID', '단계', '결과', '누가', '이유', '고칠 곳 수', '원본 오류(HML도 확인)', '큰 수정', 'HML 수정'])
         for k, it in S['items'].items():
             r = R.get(k) or {}
-            w.writerow([r.get('sname'), r.get('no'), r.get('itemId'), it['단계'], it.get('결과', ''), it.get('누가', ''), it.get('이유', ''), len(it.get('edits') or []), ', '.join(it.get('원본오류') or []), it.get('큰수정', '')])
+            w.writerow([r.get('sname'), r.get('no'), r.get('itemId'), it['단계'], it.get('결과', ''), it.get('누가', ''), it.get('이유', ''), len(it.get('edits') or []), ', '.join(it.get('원본오류') or []), it.get('큰수정', ''), ((it.get('HML') or {}).get('st', '') + ' ' + (it.get('HML') or {}).get('why', '')).strip()])
     print('\n'.join(lines))
 
 # ───────── 명령 ─────────
@@ -623,6 +719,10 @@ def cmd_돌리기(a):
         if bundles(rnd) and any(v['단계'] == ('대기' if rnd == 1 else '2라운드') for v in S['items'].values()):
             run_codex(a, rnd)
         step_compare(S, recs, rnd); st_save(S)
+    made = make_bundles(S, recs, 'h', a.크기)
+    if made: logline(S, f'HML 묶음 {made}개 새로 만듦')
+    if any(hml_target(v) for v in S['items'].values()) and bundles('h'): run_codex(a, 'h')
+    step_hml_compare(S, recs); st_save(S)
     n = step_human_page(S, recs)
     if n: logline(S, f'사람고르기.html: {n}문항')
     step_output(S, recs); st_save(S)
@@ -631,7 +731,7 @@ def cmd_상태(a):
     S = st_load(); cnt = {}
     for it in S['items'].values(): cnt[it['단계']] = cnt.get(it['단계'], 0) + 1
     print(cnt)
-    for b, keys in {**bundles(1), **bundles(2)}.items():
+    for b, keys in {**bundles(1), **bundles(2), **bundles('h')}.items():
         rnd = b[1]
         print(b, 'A 남음', remaining(b, keys, f'A{rnd}'), 'B 남음', remaining(b, keys, f'B{rnd}'))
 

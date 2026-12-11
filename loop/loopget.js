@@ -3,7 +3,7 @@
 //   items.json(HTML, 문항마다 captureN), source.hml(시험지 원고), hml\{ID}_Q|A.hml(문항별 최신), captures\{ID}_Q|A.png(최신), OMR_정답.csv, 받기기록.json
 // 최신 버전은 문항 상세 페이지의 이미지 주소에서 Q·A 따로 읽음(고친 쪽만 새 번호). 그래도 없으면(403) 처음 버전(1).
 // 사용: await window.__loopGet([102535,104058], 4)  → 진행은 window.__loopGetState
-window.__loopGet = async function (ids, conc) {
+window.__loopGet = async function (ids, conc, doneFlag) {
   conc = conc || 4;
   const L = window.__loopGetState = { log: [], state: 'start', exams: [] };
   const log = m => { L.log.push(m); L.last = m; };
@@ -14,7 +14,7 @@ window.__loopGet = async function (ids, conc) {
     const loopDir = await (await root.getDirectoryHandle('루프', { create: true })).getDirectoryHandle('자료', { create: true });
     const safe = s => String(s || '').replace(/[\\/:*"<>|?]/g, '_').trim();
     const csvEsc = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
-    async function wf(dir, name, data) { const fh = await dir.getFileHandle(name, { create: true }); const w = await fh.createWritable(); await w.write(data); await w.close(); }
+    async function wf(dir, name, data) { for (let t = 0; ; t++) { try { const fh = await dir.getFileHandle(name, { create: true }); const w = await fh.createWritable(); await w.write(data); await w.close(); return; } catch (e) { if (t >= 2) throw e; await new Promise(r => setTimeout(r, 1500)); } } }
     const base = (id, N) => 'https://items.dongahub.com/itembank/item/' + id.slice(0, 3) + '/' + id + '/' + N + '/';
     async function grab(id, N, sub, file) { // 최신 버전 N, 없으면 처음 버전 1
       for (const n of [...new Set([String(N), '1'])]) {
@@ -22,7 +22,8 @@ window.__loopGet = async function (ids, conc) {
       }
       return null;
     }
-    for (const id of ids) {
+    const have = {}; for await (const [n, h] of loopDir.entries()) if (h.kind === 'directory') { try { await h.getFileHandle('받기기록.json'); have[n.split('_')[0]] = 1; } catch (e) { } }
+    for (const id of ids) { if (have[String(id)]) { log('이미 받음 ' + id); continue; } try {
       log('fetch ' + id);
       const html = await (await fetch('/item/hml/detail.donga?examDocumentId=' + id)).text();
       const d = new DOMParser().parseFromString(html, 'text/html');
@@ -61,7 +62,8 @@ window.__loopGet = async function (ids, conc) {
       await wf(dir, 'OMR_정답.csv', '﻿' + rows.join('\r\n'));
       await wf(dir, '받기기록.json', JSON.stringify({ at: new Date().toISOString(), n: ex.n, capOk: ex.capOk, hmlOk: ex.hmlOk, newN: ex.newN, noN: ex.noN, older: ex.older, fail: ex.fail }, null, 1));
       log(folder + ' 완료');
-    }
+    } catch (e) { L.exams.push({ id, err: String(e) }); log('실패 ' + id + ' ' + e); } }
+    if (doneFlag) await wf(loopDir, '받기완료.txt', new Date().toISOString() + ' ' + L.exams.length + '개');
     L.state = 'done';
   } catch (e) { L.state = 'error'; L.err = String(e && e.stack || e); }
 };
