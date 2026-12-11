@@ -273,7 +273,8 @@ def run_codex(a, rnd, accs=('A', 'B')):
     if has('--skip-git-repo-check'): X += ['--skip-git-repo-check']
     CFG = has('-c') or has('--config')
     B = bundles(rnd)
-    accounts = {'A': None, 'B': a.B or None}
+    # 형순 님(12/11): A 계정이 더 닳음 → 기본은 B 계정이 먼저(생성자 역할 'A' 태그), A 계정이 검증
+    accounts = {'A': a.B or None, 'B': None} if a.먼저 == 'B' else {'A': None, 'B': a.B or None}
     if not a.B: print('계정 B 경로(--B)가 없어 B도 계정 A로 돌립니다(시험용).')
     # 일감 = (묶음, 태그) — 태그 A/B 는 각자 계정으로
     tagof = lambda acc: f'{acc}{rnd}'
@@ -788,6 +789,7 @@ def main():
     ap.add_argument('--크기', type=int, default=30, help='묶음당 문항 수')
     ap.add_argument('--모델', default='gpt-6.1-terra')
     ap.add_argument('--강도', default='high')
+    ap.add_argument('--먼저', default='B', choices=['A', 'B'], help='먼저 전부 보는 계정(기본 B 계정)')
     ap.add_argument('--한도대기', type=int, default=60)
     ap.add_argument('--codex', default='', help='codex 실행 파일(시험용)')
     a = ap.parse_args()
