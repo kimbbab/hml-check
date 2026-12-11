@@ -302,7 +302,7 @@ def run_codex(a, rnd, accs=('A', 'B')):
             if home == 'CLAUDE':
                 t = tagof(acc)
                 # 파일 읽기·쓰기만 허용(작업 폴더 안 편집 자동 승인)
-                cmd = [claude, '-p', '--model', a.claude모델, '--permission-mode', 'acceptEdits', '--allowedTools', 'Read,Write,Edit,Glob,Grep']
+                cmd = [claude, '-p', '--model', a.claude모델, '--permission-mode', 'acceptEdits', '--allowedTools', 'Read,Write,Edit,Glob,Grep', '--add-dir', DATA]
                 lf = open(os.path.join(LOG, f'{b}.{t}.log'), 'a', encoding='utf-8', errors='replace')
                 lf.write(f'\n===== {now()} 클로드 시작\n'); lf.flush()
                 p = subprocess.Popen(cmd, cwd=WORK, env=env, stdin=subprocess.PIPE, stdout=lf, stderr=subprocess.STDOUT)
