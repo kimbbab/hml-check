@@ -17,7 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, '자료'); WORK = os.path.join(HERE, '작업'); RES = os.path.join(WORK, '결과'); LOG = os.path.join(WORK, 'log')
 STATE = os.path.join(HERE, '상태.json'); ANS = os.path.join(HERE, '정답셋.json')
 safe = lambda s: re.sub(r'[\\/:*"<>|?]', '_', str(s or '')).strip()
-LIMIT = re.compile(r'usage limit|rate limit|quota|limit reached|사용 한도|429', re.I)
+LIMIT = re.compile(r'usage limit|rate limit|quota|limit reached|session limit|weekly limit|hit your limit|사용 한도|429', re.I)
 NUM = '①②③④⑤⑥⑦⑧⑨⑩'
 FIELDS = ['questionHtml', 'choices', 'answerText', 'correctHtml', 'explanationHtml', 'modelAnswerHtml', 'gradingCriteriaHtml']
 ANSWER_FIELDS = ('answerText', 'correctHtml')
@@ -274,16 +274,40 @@ def run_codex(a, rnd, accs=('A', 'B')):
     CFG = has('-c') or has('--config')
     B = bundles(rnd)
     # 형순 님(12/11): A 계정이 더 닳음 → 기본은 B 계정이 먼저(생성자 역할 'A' 태그), A 계정이 검증
-    accounts = {'A': a.B or None, 'B': None} if a.먼저 == 'B' else {'A': None, 'B': a.B or None}
+    accounts = {'A': None, 'B': a.B or None} if a.먼저 == 'A' else {'A': a.B or None, 'B': None}
+    # 형순 님(12/12): 한도 리셋 전 많이 쓰기 → --먼저 둘: 한 태그만 도는 라운드(1·v)는 두 계정이 나눠 돎
+    # 형순 님(12/12): Claude 한도 13시 리셋 전 쓰기 → --claude N: 한 태그만 도는 라운드에 Claude(claude -p)도 N개 같이 돎
+    pool = len(accs) == 1 and ((a.먼저 == '둘' and bool(a.B)) or a.claude > 0)
+    if a.먼저 == '둘' and a.B: homes = {'계정A': None, '계정B': a.B}
+    else: homes = {'계정' + ('B' if accounts[accs[0]] else 'A'): accounts[accs[0]]}
+    hslots = {h: a.창 for h in homes}
+    if a.claude > 0: homes['클로드'] = 'CLAUDE'; hslots['클로드'] = a.claude
+    hstop = set(); jobhome = {}
+    if a.claude > 0:
+        open(os.path.join(WORK, 'CLAUDE.md'), 'w', encoding='utf-8').write(AG)
+        claude = shutil.which('claude') or shutil.which('claude.cmd') or 'claude'
     if not a.B: print('계정 B 경로(--B)가 없어 B도 계정 A로 돌립니다(시험용).')
     # 일감 = (묶음, 태그) — 태그 A/B 는 각자 계정으로
     tagof = lambda acc: f'{acc}{rnd}'
     todo = [(b, acc) for b in sorted(B) for acc in accs if remaining(b, B[b], tagof(acc)) > 0]
     slots = {'A': a.창, 'B': a.창}; stopped = set(); running = {}; noprog = {}
+    if pool: slots[accs[0]] = sum(hslots.values())
     total = len(todo)
     print(f'{"HML" if rnd == "h" else rnd}라운드: 묶음 {len(B)}개 × A·B = 일감 {total}개 · 모델 {a.모델} · 강도 {a.강도}')
     def start(b, acc):
         env = dict(os.environ); home = accounts[acc]
+        if pool:
+            h = max((x for x in homes if x not in hstop), key=lambda x: hslots[x])
+            hslots[h] -= 1; jobhome[(b, acc)] = h; home = homes[h]
+            if home == 'CLAUDE':
+                t = tagof(acc)
+                # 파일 읽기·쓰기만 허용(작업 폴더 안 편집 자동 승인)
+                cmd = [claude, '-p', '--model', a.claude모델, '--permission-mode', 'acceptEdits', '--allowedTools', 'Read,Write,Edit,Glob,Grep']
+                lf = open(os.path.join(LOG, f'{b}.{t}.log'), 'a', encoding='utf-8', errors='replace')
+                lf.write(f'\n===== {now()} 클로드 시작\n'); lf.flush()
+                p = subprocess.Popen(cmd, cwd=WORK, env=env, stdin=subprocess.PIPE, stdout=lf, stderr=subprocess.STDOUT)
+                p.stdin.write(PROMPT.format(agents=agents_name, b=b, t=t).encode('utf-8')); p.stdin.close()
+                running[(b, acc)] = (p, remaining(b, B[b], t), lf, time.time()); return
         if home: env['CODEX_HOME'] = home
         t = tagof(acc)
         cmd = [codex, 'exec'] + X + (['-m', a.모델] if a.모델 else []) + (['-c', f'model_reasoning_effort={a.강도}'] if a.강도 and CFG else []) + ['-']
@@ -303,6 +327,8 @@ def run_codex(a, rnd, accs=('A', 'B')):
                 if p.poll() is None: continue
                 lf.write(f'\n===== {now()} 끝 ({time.time() - st:.0f}초)\n'); lf.close()
                 del running[job]; b, acc = job; slots[acc] += 1; t = tagof(acc)
+                jh = jobhome.pop(job, None)
+                if jh: hslots[jh] += 1
                 left = remaining(b, B[b], t)
                 if left == 0: continue
                 tl = tail(b, t)
@@ -311,6 +337,9 @@ def run_codex(a, rnd, accs=('A', 'B')):
                     for p2, *_ in running.values(): p2.terminate()
                     sys.exit(1)
                 if LIMIT.search(tl) and left >= before:
+                    if jh and jh not in hstop:
+                        hstop.add(jh); slots[acc] -= (a.claude if jh == '클로드' else a.창); print(f'\n{jh} 한도 → 그 계정 멈춤')
+                        if len(hstop) < len(homes): todo.insert(0, job); continue
                     stopped.add(acc); print(f'\n계정 {acc} 한도 → 이 계정 멈춤'); todo.insert(0, job); continue
                 noprog[job] = 0 if left < before else noprog.get(job, 0) + 1
                 if noprog[job] >= 3: print(f'\n{b} {t}: 3번 연속 진전 없음 → 건너뜀'); continue
@@ -324,7 +353,9 @@ def run_codex(a, rnd, accs=('A', 'B')):
                     slots[acc] -= 1; start(*job)
             if not running and todo and all(j[1] in stopped for j in todo):
                 if not a.한도대기: print('\n한도로 멈춤. 나중에 다시 돌리면 이어서 함.'); break
-                print(f'\n한도 → {a.한도대기}분 뒤 다시 ({datetime.datetime.now():%H:%M})'); time.sleep(a.한도대기 * 60); stopped.clear(); continue
+                print(f'\n한도 → {a.한도대기}분 뒤 다시 ({datetime.datetime.now():%H:%M})'); time.sleep(a.한도대기 * 60); stopped.clear()
+                if pool and hstop: slots[accs[0]] += sum(a.claude if h == '클로드' else a.창 for h in hstop); hstop.clear()
+                continue
             if time.time() - last > 30:
                 last = time.time()
                 print(f'\r[{datetime.datetime.now():%H:%M}] 남은 일감 {len(todo)} · 도는 중 {len(running)} · {(time.time() - t0) / 60:.0f}분   ', end='', flush=True)
@@ -789,8 +820,10 @@ def main():
     ap.add_argument('--크기', type=int, default=30, help='묶음당 문항 수')
     ap.add_argument('--모델', default='gpt-6.1-terra')
     ap.add_argument('--강도', default='high')
-    ap.add_argument('--먼저', default='B', choices=['A', 'B'], help='먼저 전부 보는 계정(기본 B 계정)')
+    ap.add_argument('--먼저', default='B', choices=['A', 'B', '둘'], help='먼저 전부 보는 계정(기본 B 계정, 둘=1라운드·검증을 두 계정이 나눠 돎)')
     ap.add_argument('--한도대기', type=int, default=60)
+    ap.add_argument('--claude', type=int, default=0, help='1라운드·검증에 Claude(claude -p)도 이만큼 동시에 돌림')
+    ap.add_argument('--claude모델', default='claude-opus-5-5')
     ap.add_argument('--codex', default='', help='codex 실행 파일(시험용)')
     a = ap.parse_args()
     {'돌리기': cmd_돌리기, '상태': cmd_상태}[a.명령](a)
