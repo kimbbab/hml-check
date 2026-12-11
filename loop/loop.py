@@ -1,0 +1,651 @@
+# -*- coding: utf-8 -*-
+"""AI 검수 루프 (수정) — 시범판
+HML_DOWNLOAD\\루프 폴더에서 실행. 받기는 브라우저(Claude)가 해서 루프\\자료\\{시험지}\\ 에 넣어 둔다.
+  python 루프.py 돌리기 --B D:\\codex_B     ← 남은 단계를 끝까지(이어 하기 됨)
+  python 루프.py 상태
+단계: 규칙 검사 → Codex A(생성자)·Codex B(검증자)가 따로 판단 → 비교 →
+      다르면 2라운드(서로 의견 보고 다시) → 그래도 다르면 사람고르기.html → 사람 결정 반영 → 수정본_루프.json
+사람 결정 파일(사람결정_*.json)은 이 폴더나 내 PC '다운로드' 폴더에 있으면 알아서 읽는다.
+CMS는 건드리지 않는다(반영은 사람 OK 뒤 옆 칸으로).
+"""
+import json, os, re, sys, csv, glob, html, time, shutil, argparse, datetime, subprocess
+import xml.etree.ElementTree as ET
+try: sys.stdout.reconfigure(encoding='utf-8')
+except Exception: pass
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DATA = os.path.join(HERE, '자료'); WORK = os.path.join(HERE, '작업'); RES = os.path.join(WORK, '결과'); LOG = os.path.join(WORK, 'log')
+STATE = os.path.join(HERE, '상태.json'); ANS = os.path.join(HERE, '정답셋.json')
+safe = lambda s: re.sub(r'[\\/:*"<>|?]', '_', str(s or '')).strip()
+LIMIT = re.compile(r'usage limit|rate limit|quota|limit reached|사용 한도|429', re.I)
+NUM = '①②③④⑤⑥⑦⑧⑨⑩'
+FIELDS = ['questionHtml', 'choices', 'answerText', 'correctHtml', 'explanationHtml', 'modelAnswerHtml', 'gradingCriteriaHtml']
+ANSWER_FIELDS = ('answerText', 'correctHtml')
+
+def load(p, d=None):
+    try: return json.load(open(p, encoding='utf-8-sig'))
+    except Exception: return d
+def save(p, v):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + '.tmp'; json.dump(v, open(tmp, 'w', encoding='utf-8'), ensure_ascii=False, indent=1); os.replace(tmp, p)
+now = lambda: datetime.datetime.now().isoformat(timespec='seconds')
+
+# ───────── 글자 꺼내기 ─────────
+def h2t(h):
+    if h is None: return ''
+    if isinstance(h, list): return '\n'.join(h2t(x) for x in h)
+    h = str(h)
+    h = re.sub(r'<img[^>]*>', ' [그림] ', h)
+    h = re.sub(r'</t[dh]>', ' | ', h, flags=re.I)
+    h = re.sub(r'<br\s*/?>|</p>|</div>|</li>|</tr>|</d-question>|</table>', '\n', h, flags=re.I)
+    h = html.unescape(re.sub(r'<[^>]+>', '', h))
+    return re.sub(r'[ \t\u00a0]+', ' ', re.sub(r'\n\s*\n+', '\n', h)).strip()
+
+def fields_of(it):
+    c = ((it.get('data') or {}).get('content')) or {}
+    out = {}
+    for k in FIELDS:
+        v = c.get(k)
+        if k == 'choices':
+            if isinstance(v, str): v = [v]
+            for i, x in enumerate(v or []):
+                if isinstance(x, str) and x: out[f'choices[{i}]'] = x
+        elif isinstance(v, str) and v: out[k] = v
+    for k, v in c.items():
+        if k not in FIELDS and isinstance(v, str) and v and k.lower().endswith('html'): out[k] = v
+    return out
+
+def hml_text(path):
+    """문항별 HML → 글자(수식은 [$한글 수식$], 그림 [그림], 표 칸은 |). 못 읽으면 None"""
+    try: root = ET.parse(path).getroot()
+    except Exception: return None
+    body = root.find('BODY')
+    if body is None: return None
+    out = []
+    def walk(e):
+        t = e.tag
+        if t in ('MASTERPAGE', 'HEADER', 'FOOTER', 'SECDEF', 'COLDEF', 'FOOTNOTE', 'ENDNOTE'): return
+        if t == 'EQUATION':
+            s = e.find('SCRIPT'); out.append('[$' + ((s.text or '') if s is not None else '').strip() + '$]'); return
+        if t == 'CHAR' and e.text: out.append(e.text)
+        if t == 'PICTURE': out.append('[그림]')
+        if t == 'TABLE': out.append('[표 ')
+        for c in e: walk(c)
+        if t == 'CELL': out.append(' | ')
+        if t == 'TABLE': out.append(']')
+        if t == 'P': out.append('\n')
+    walk(body)
+    return re.sub(r'[ \t]+', ' ', re.sub(r'\n\s*\n+', '\n', ''.join(out))).strip()
+
+OK = [(0x20, 0x7E), (0xA0, 0x24F), (0x300, 0x36F), (0x370, 0x3FF), (0x1100, 0x11FF), (0x2000, 0x2BFF), (0x3000, 0x303F),
+      (0x3130, 0x318F), (0x3200, 0x33FF), (0x4E00, 0x9FFF), (0xAC00, 0xD7A3), (0xFF00, 0xFFEF), (0x1D400, 0x1D7FF), (0x09, 0x0D)]
+def odd_chars(t):
+    out = []
+    for ch in t:
+        if ch == '\u1736': continue   # 평행 기호 깨짐은 규칙으로 // 로 바꿈(따로 셈)
+        if not any(a <= ord(ch) <= b for a, b in OK) and ch not in out: out.append(ch)
+    return [f'{ch} (U+{ord(ch):04X})' for ch in out]
+
+JUNK = re.compile(r'(?<![A-Za-z\\])(rm|it|over|TIMES|times|bar|angle|DEG|LEFT|RIGHT|SMALLSUM|cdots|left|right)(?![A-Za-z])')
+def junk_in(text):
+    """수식($…$) 밖에 남은 수식 명령어(변환 찌꺼기)"""
+    t = re.sub(r'\$[^$]*\$', ' ', text)
+    return sorted(set(JUNK.findall(t)))
+
+DIG = re.compile(r'\d+(?:\.\d+)?')
+def digits(t): return DIG.findall(t or '')
+
+# ───────── 1. 규칙 검사 + 묶음 만들기 ─────────
+RULE_PARALLEL = ('\u1736', '//')
+def rule_edits(raw):
+    """사람이 정한 표기 규칙으로 바로 고치는 것(판단 필요 없음)"""
+    eds = []
+    for k, v in raw.items():
+        if RULE_PARALLEL[0] in v:
+            eds.append({'field': k, 'find': RULE_PARALLEL[0], 'replace': RULE_PARALLEL[1], 'all': True, 'src': '규칙', 'why': '깨진 평행 기호 → //'})
+    return eds
+
+def records():
+    recs = []
+    for folder in sorted(os.listdir(DATA)) if os.path.isdir(DATA) else []:
+        fd = os.path.join(DATA, folder); j = load(os.path.join(fd, 'items.json'))
+        if not j: continue
+        sid = folder.split('_', 1)[0]; sname = folder.split('_', 1)[-1]
+        pas = {}
+        for p in j.get('passages') or []:
+            d = p.get('data') or {}; c = d.get('content') or {}
+            k = str(d.get('passageKey') or '')
+            if k: pas[k] = c.get('passageHtml') or ''
+        for it in j.get('items') or []:
+            iid = str(it.get('itemId')); no = str(it.get('no')); d = it.get('data') or {}
+            raw = fields_of(it)
+            txt = {k: h2t(v) for k, v in raw.items()}
+            if d.get('passageKey') and pas.get(str(d['passageKey'])): txt['지문'] = h2t(pas[str(d['passageKey'])])
+            hm = {}
+            for s, lab in (('Q', '문제쪽'), ('A', '해답쪽')):
+                p = os.path.join(fd, 'hml', f'{iid}_{s}.hml')
+                hm[lab] = hml_text(p) if os.path.exists(p) else None
+            caps = {s: os.path.join(fd, 'captures', f'{iid}_{s}.png') for s in ('Q', 'A') if os.path.exists(os.path.join(fd, 'captures', f'{iid}_{s}.png'))}
+            alltxt = '\n'.join(txt.values()); allhml = '\n'.join(v or '' for v in hm.values())
+            hint, why_cap = [], []
+            oc = odd_chars(alltxt)
+            if oc: hint.append('HTML에 드문 글자: ' + ', '.join(oc))
+            jk = junk_in(alltxt)
+            if jk: hint.append('HTML 수식 밖 명령어 글자: ' + ', '.join(jk))
+            if hm['문제쪽'] is None or hm['해답쪽'] is None: why_cap.append('HML 못 읽음')
+            else:
+                a, b = digits(allhml), digits(alltxt)
+                miss = [x for x in set(a) if a.count(x) > b.count(x)]; extra = [x for x in set(b) if b.count(x) > a.count(x)]
+                if miss or extra: hint.append(f'숫자 개수 다름(HML에만 {sorted(miss)[:8]}, HTML에만 {sorted(extra)[:8]})')
+            if '[그림]' in allhml or '[그림]' in alltxt: why_cap.append('그림')
+            if '[표 ' in allhml: hint.append('표 있음(HML 표 칸은 | 로 구분, 글자로 대조. 칸 배치가 애매할 때만 캡처)')
+            recs.append({'key': f'{sid}#{no}', 'sid': sid, 'sname': sname, 'folder': folder, 'no': no, 'itemId': iid,
+                         'html': txt, 'raw': raw, 'hml': hm, 'captures': caps, '캡처필요': why_cap, '규칙힌트': hint,
+                         'rule_edits': rule_edits(raw)})
+    return recs
+
+# ───────── Codex 지시 ─────────
+COMMON = r"""
+## 기준
+- 원본은 **HML**이다(`hml.문제쪽` = 문제·선지, `hml.해답쪽` = 정답·풀이). HML 수식은 한글 수식 문법으로 `[$ … $]` 안에 있다
+  (over=분수, rm=정체, TIMES=×, `` = 띄어쓰기, LEFT/RIGHT, bar=윗줄, it 등). HTML 수식은 LaTeX(`$ … $`)이다. 뜻이 같으면 같은 것이다.
+- `html`은 웹에 나오는 글자(검수 대상), `raw`는 그 HTML 칸의 원문이다. 고칠 때는 raw에서 글자를 그대로 복사해 find로 쓴다.
+- 캡처(captures.Q/A)는 HML을 그림으로 만든 것이다. **`캡처필요`가 비어 있지 않을 때만** 연다(그림·표·HML 못 읽음). 그 밖에는 글자만으로 판단한다.
+- `규칙힌트`는 기계가 미리 찾은 의심 자리다. 맞는지 꼭 확인하되, 힌트가 없는 곳도 본다.
+
+## 문항마다 할 일
+1. **HML ↔ HTML 대조**: 숫자·문자·기호·단어 차이, 빠짐/더 있음, 깨진 수식(명령어가 글자로 남음), 소문항·선지 누락, 표·그림 자리 빠짐 → `변환 오류`.
+   적지 않는 것: 띄어쓰기, \left/\right, 글꼴·크기, 같은 기호의 다른 코드, 빈칸 □ 모양, 채점기준이 HTML에서 배점 비율(%)인 것,
+   평행 기호를 // 로 쓴 것, 모바일 화면 넘침, 점·선분 이름이 수식 밖 일반 글자인 것, html의 ` | `(표 칸 구분 흔적).
+2. **직접 풀기**(풀이를 보기 전에): `풀이답`을 적고 표기 정답과 비교. 정답 오류, 풀이 계산·논리 오류, 풀이 결론≠정답, 수치·기호 불일치 → `원본 오류`(HML도 같은 경우).
+   문제·선지·지문은 **오타만** 본다(글자·단어 빠짐, 잘못된 글자, 숫자·기호 오타, 답이 존재할 수 없는 모순). 조건 부족·모호·표현 제안은 적지 않는다.
+   교재 표기 관습(22.7××× 등)은 오류가 아니다. 애매하면 한 번 더 검산하고, 그래도 애매하면 `확인 필요`.
+3. **고칠안(edits)**: `변환 오류`는 HTML을 HML대로 고치는 edits를 꼭 준다. `원본 오류`도 고칠 수 있으면 edits를 준다(HTML 쪽). `확인 필요`는 edits 없음.
+   - edit = {"field": raw의 칸 이름, "find": raw 원문 그대로(그 칸에 **정확히 한 번** 나오게 충분히 길게), "replace": 고친 글}
+   - 공백만 바꾸는 수정, 표·그림 태그·크기를 바꾸는 수정은 하지 않는다. 평행은 //. 수식은 기존 HTML 수식 표기 방식을 따른다.
+   - 문제·정답의 **뜻을 바꾸는** 수정(정답 값 변경 등)은 `원본 오류`로만 적는다.
+
+## 결과 파일 형식
+{"묶음":N,"items":{
+ "104058#12":{"풀이답":"④","정답판정":"맞음","문제점":[
+   {"구분":"변환 오류","위치":"선지","내용":"② x+7 → x-7 아님, HTML이 원본과 다름","크기":"내용","근거":"HML: 2x+5=x+7","edits":[{"field":"choices[1]","find":"…","replace":"…"}]}]},
+ "104058#13":{"풀이답":"3","정답판정":"맞음","문제점":[]}}}
+- `정답판정`: 맞음 / 틀림 / 판단불가. `구분`: 변환 오류 / 원본 오류 / 확인 필요. `위치`: 문제 / 선지 / 정답 / 풀이 / 모범답안 / 채점기준 / 지문.
+- `크기`: 오타(글자·기호·조사 실수, 고쳐도 뜻 같음) / 내용(수·식·조건·정답·풀이 논리가 틀려 뜻이 바뀜, 문제 자체가 틀림).
+- 글은 한국어로 짧게. JSON은 UTF-8. 역슬래시는 JSON 규칙대로(\\).
+"""
+AGENTS_1 = r"""# 검수 루프 1라운드 (Codex 작업 지시)
+이 폴더(루프\작업)의 일만 한다. 상위 폴더의 다른 AGENTS.md는 적용하지 않는다.
+한 번에 `묶음_NN.json` **하나만** 맡고, 결과는 사용자가 말한 결과 파일 **하나만** 쓴다. 인터넷·CMS 접속 금지.
+묶음의 모든 문항을 끝낼 때까지: 결과 파일에 없는 key를 센다 → 앞에서부터 5문항 → 저장(기존 내용 유지) → 반복. 중간 보고·질문 금지.
+""" + COMMON
+AGENTS_2 = r"""# 검수 루프 2라운드 (Codex 작업 지시)
+1라운드에서 두 검수자(A, B)의 판단이 달랐던 문항이다. 각 문항에 `의견A`, `의견B`가 있다.
+두 의견을 모두 보고, HML·HTML(필요하면 캡처)을 다시 확인해 **맞는 최종 판단**을 같은 형식으로 적는다.
+- 한쪽 의견이 맞으면 그 내용을 그대로 써도 된다. 둘 다 틀렸으면 직접 바로잡는다.
+- 상대가 찾은 문제점이 진짜인지 꼭 확인한다(놓친 것일 수 있음). 오탐이면 빼고 `메모`에 이유를 한 줄 적는다.
+이 폴더(루프\작업)의 일만 한다. 한 번에 묶음 하나, 결과 파일 하나. 인터넷·CMS 접속 금지. 끝까지 멈추지 않는다(5문항마다 저장).
+""" + COMMON
+PROMPT = ('이 폴더의 {agents}를 따른다(상위 폴더의 다른 AGENTS.md는 무시). {b} 끝까지 해 줘. 묶음 파일은 {b}.json, '
+          '결과 파일은 결과/{b}.{t}.json. 남은 문항이 0이 될 때까지 멈추지 말고 5문항마다 저장하면서 계속한다. 사용자에게 묻지 않는다.')
+
+# ───────── 상태 ─────────
+def st_load(): return load(STATE, {'items': {}, 'log': []})
+def st_save(S): save(STATE, S)
+def logline(S, m):
+    print(m); S.setdefault('log', []).append(f'{now()} {m}')
+
+# ───────── 묶음 ─────────
+def make_bundles(S, recs, rnd, size):
+    """rnd=1: 아직 1라운드 안 한 문항, rnd=2: 2라운드 대상"""
+    pre = f'r{rnd}_묶음_'
+    have = set()
+    for f in glob.glob(os.path.join(WORK, pre + '*.json')):
+        for x in (load(f) or {}).get('items') or []: have.add(x['key'])
+    R = {r['key']: r for r in recs}
+    if rnd == 1: todo = [k for k, v in S['items'].items() if v['단계'] == '대기' and k not in have]
+    else: todo = [k for k, v in S['items'].items() if v['단계'] == '2라운드' and k not in have]
+    if not todo: return 0
+    used = [int(m.group(1)) for f in glob.glob(os.path.join(WORK, pre + '*.json')) for m in [re.search(r'_(\d+)\.json$', f)] if m]
+    n = max(used or [0]) + 1; made = 0
+    for i in range(0, len(todo), size):
+        items = []
+        for k in todo[i:i + size]:
+            r = R[k]
+            x = {key: r[key] for key in ('key', 'no', 'itemId', 'html', 'raw', 'hml', '캡처필요', '규칙힌트')}
+            x['captures'] = r['captures'] if r['캡처필요'] else {}
+            x['캡처있음(필요하면)'] = r['captures']
+            if rnd == 2:
+                x['의견A'] = S['items'][k].get('A'); x['의견B'] = S['items'][k].get('B')
+            items.append(x)
+        save(os.path.join(WORK, f'{pre}{n:02d}.json'), {'묶음': n, '라운드': rnd, 'items': items}); n += 1; made += 1
+    return made
+
+def bundles(rnd):
+    out = {}
+    for f in glob.glob(os.path.join(WORK, f'r{rnd}_묶음_*.json')):
+        m = re.search(r'(r\d_묶음_\d+)\.json$', f)
+        if m: out[m.group(1)] = [t['key'] for t in (load(f) or {}).get('items') or []]
+    return out
+def rpath(b, t): return os.path.join(RES, f'{b}.{t}.json')
+def got(b, t): return ((load(rpath(b, t)) or {}).get('items')) or {}
+def remaining(b, keys, t): g = got(b, t); return sum(1 for k in keys if k not in g)
+
+# ───────── Codex 실행 (A=생성자, B=검증자, 서로 결과 안 봄) ─────────
+def run_codex(a, rnd):
+    codex = a.codex or shutil.which('codex') or shutil.which('codex.cmd')
+    if not codex: sys.exit('codex 명령을 찾지 못했습니다(PATH 확인).')
+    agents_name = f'AGENTS_{rnd}라운드.md'
+    open(os.path.join(WORK, agents_name), 'w', encoding='utf-8').write(AGENTS_1 if rnd == 1 else AGENTS_2)
+    open(os.path.join(WORK, 'AGENTS.md'), 'w', encoding='utf-8').write(AGENTS_1 if rnd == 1 else AGENTS_2)
+    os.makedirs(RES, exist_ok=True); os.makedirs(LOG, exist_ok=True)
+    try: HELP = subprocess.run([codex, 'exec', '--help'], capture_output=True, timeout=60).stdout.decode('utf-8', 'replace')
+    except Exception: HELP = ''
+    has = lambda flag: re.search(r'(^|[\s,])' + re.escape(flag) + r'(?=[\s,=<\[]|$)', HELP, re.M) is not None
+    X = ['--sandbox', 'workspace-write'] if has('--sandbox') else (['--full-auto'] if has('--full-auto') else [])
+    if has('--skip-git-repo-check'): X += ['--skip-git-repo-check']
+    CFG = has('-c') or has('--config')
+    B = bundles(rnd)
+    accounts = {'A': None, 'B': a.B or None}
+    if not a.B: print('계정 B 경로(--B)가 없어 B도 계정 A로 돌립니다(시험용).')
+    # 일감 = (묶음, 태그) — 태그 A/B 는 각자 계정으로
+    tagof = lambda acc: f'{acc}{rnd}'
+    todo = [(b, acc) for b in sorted(B) for acc in ('A', 'B') if remaining(b, B[b], tagof(acc)) > 0]
+    slots = {'A': a.창, 'B': a.창}; stopped = set(); running = {}; noprog = {}
+    total = len(todo)
+    print(f'{rnd}라운드: 묶음 {len(B)}개 × A·B = 일감 {total}개 · 모델 {a.모델} · 강도 {a.강도}')
+    def start(b, acc):
+        env = dict(os.environ); home = accounts[acc]
+        if home: env['CODEX_HOME'] = home
+        t = tagof(acc)
+        cmd = [codex, 'exec'] + X + (['-m', a.모델] if a.모델 else []) + (['-c', f'model_reasoning_effort={a.강도}'] if a.강도 and CFG else []) + ['-']
+        lf = open(os.path.join(LOG, f'{b}.{t}.log'), 'a', encoding='utf-8', errors='replace')
+        lf.write(f'\n===== {now()} 계정 {acc} 시작\n'); lf.flush()
+        p = subprocess.Popen(cmd, cwd=WORK, env=env, stdin=subprocess.PIPE, stdout=lf, stderr=subprocess.STDOUT)
+        p.stdin.write(PROMPT.format(agents=agents_name, b=b, t=t).encode('utf-8')); p.stdin.close()
+        running[(b, acc)] = (p, remaining(b, B[b], t), lf, time.time())
+    def tail(b, t):
+        try: return open(os.path.join(LOG, f'{b}.{t}.log'), encoding='utf-8', errors='replace').read()[-3000:]
+        except Exception: return ''
+    last = 0; t0 = time.time()
+    try:
+        while todo or running:
+            for job in list(running):
+                p, before, lf, st = running[job]
+                if p.poll() is None: continue
+                lf.write(f'\n===== {now()} 끝 ({time.time() - st:.0f}초)\n'); lf.close()
+                del running[job]; b, acc = job; slots[acc] += 1; t = tagof(acc)
+                left = remaining(b, B[b], t)
+                if left == 0: continue
+                tl = tail(b, t)
+                if re.search(r'unexpected argument|unrecognized|invalid value|Usage: codex|model[^\n]{0,80}(not found|does not exist|not supported|unknown|invalid)', tl) and left >= before:
+                    print('\ncodex 실행 인자/모델 이름 오류로 멈춥니다. 로그 끝:\n' + tl[-600:])
+                    for p2, *_ in running.values(): p2.terminate()
+                    sys.exit(1)
+                if LIMIT.search(tl) and left >= before:
+                    stopped.add(acc); print(f'\n계정 {acc} 한도 → 이 계정 멈춤'); todo.insert(0, job); continue
+                noprog[job] = 0 if left < before else noprog.get(job, 0) + 1
+                if noprog[job] >= 3: print(f'\n{b} {t}: 3번 연속 진전 없음 → 건너뜀'); continue
+                todo.insert(0, job)
+            for acc in ('A', 'B'):
+                while slots[acc] > 0 and acc not in stopped:
+                    job = next((j for j in todo if j[1] == acc), None)
+                    if not job: break
+                    todo.remove(job)
+                    if remaining(job[0], B[job[0]], tagof(acc)) == 0: continue
+                    slots[acc] -= 1; start(*job)
+            if not running and todo and all(j[1] in stopped for j in todo):
+                if not a.한도대기: print('\n한도로 멈춤. 나중에 다시 돌리면 이어서 함.'); break
+                print(f'\n한도 → {a.한도대기}분 뒤 다시 ({datetime.datetime.now():%H:%M})'); time.sleep(a.한도대기 * 60); stopped.clear(); continue
+            if time.time() - last > 30:
+                last = time.time()
+                print(f'\r[{datetime.datetime.now():%H:%M}] 남은 일감 {len(todo)} · 도는 중 {len(running)} · {(time.time() - t0) / 60:.0f}분   ', end='', flush=True)
+            time.sleep(3)
+    except KeyboardInterrupt:
+        print('\n멈춤(저장된 결과는 남음).')
+        for p, *_ in running.values(): p.terminate()
+        raise
+    print()
+
+def collect(rnd):
+    """결과 파일 → {key: {'A':…, 'B':…}}"""
+    out = {}
+    for b in bundles(rnd):
+        for acc in ('A', 'B'):
+            for k, v in got(b, f'{acc}{rnd}').items():
+                if isinstance(v, dict): out.setdefault(k, {})[acc] = v
+    return out
+
+# ───────── 비교 ─────────
+def norm_issue(x):
+    if not isinstance(x, dict): return None
+    eds = []
+    for e in x.get('edits') or []:
+        if isinstance(e, dict) and e.get('field') and isinstance(e.get('find'), str) and isinstance(e.get('replace'), str):
+            eds.append({'field': e['field'], 'find': e['find'], 'replace': e['replace']})
+    return {'구분': str(x.get('구분') or '확인 필요'), '위치': str(x.get('위치') or ''), '내용': str(x.get('내용') or ''),
+            '근거': str(x.get('근거') or ''), '크기': str(x.get('크기') or ''), 'edits': eds}
+
+def apply(raw, edits):
+    """edits 적용. (결과, 문제점 목록)"""
+    cur = dict(raw); bad = []
+    for e in edits:
+        v = cur.get(e['field'])
+        if v is None: bad.append(f'{e["field"]}: 그런 칸 없음'); continue
+        if e.get('all'):
+            cur[e['field']] = v.replace(e['find'], e['replace']); continue
+        if re.sub(r'\s', '', e['find']) == re.sub(r'\s', '', e['replace']): bad.append(f'{e["field"]}: 공백만 바꿈'); continue
+        tags = lambda s: re.findall(r'<(?:img|table|t[rdh])\b[^>]*>', s)
+        if tags(e['find']) != tags(e['replace']): bad.append(f'{e["field"]}: 표·그림 태그를 바꿈'); continue
+        n = v.count(e['find']) if e['find'] else 0
+        if n != 1: bad.append(f'{e["field"]}: find {n}번 나옴 ({e["find"][:30]})'); continue
+        cur[e['field']] = v.replace(e['find'], e['replace'], 1)
+    return cur, bad
+
+def judge(r, v):
+    """한 검수자 판단 → 비교용 요약"""
+    if not isinstance(v, dict): return None
+    iss = [y for y in (norm_issue(x) for x in v.get('문제점') or []) if y]
+    eds = [e for x in iss if x['구분'] in ('변환 오류', '원본 오류') for e in x['edits']]
+    after, bad = apply(dict(apply(r['raw'], r['rule_edits'])[0]), eds)
+    flat = {k: re.sub(r'\s+', '', h2t(s)) for k, s in after.items()}
+    return {'iss': iss, 'edits': eds, 'after': after, 'flat': flat, 'bad': bad,
+            '원본': sorted({x['위치'] for x in iss if x['구분'] == '원본 오류'}),
+            '확인': any(x['구분'] == '확인 필요' for x in iss),
+            '정답판정': v.get('정답판정'), '풀이답': v.get('풀이답'), '메모': v.get('메모', '')}
+
+def decide(r, ja, jb):
+    """같으면 확정, 다르면 None + 이유"""
+    if not ja or not jb: return None, '결과 없음'
+    if ja['bad'] or jb['bad']: return None, '고칠안이 원문과 안 맞음: ' + '; '.join((ja['bad'] + jb['bad'])[:3])
+    if ja['flat'] != jb['flat']: return None, '고친 결과가 다름'
+    if ja['원본'] != jb['원본']: return None, '원본 오류 판단이 다름'
+    if ja['확인'] or jb['확인']: return None, '확인 필요라고 함'
+    if ja['정답판정'] != jb['정답판정'] and '틀림' in (ja['정답판정'], jb['정답판정']): return None, '정답판정 다름'
+    # 같음
+    # 형순 님(12/11): 두 검수자가 같으면 원본 오류·정답 칸도 그냥 고침
+    return ('수정' if ja['edits'] or r['rule_edits'] else '깨끗'), '두 검수자 같음'
+
+def 칸위치(f):
+    if f in ANSWER_FIELDS: return '정답'
+    if f in ('explanationHtml', 'modelAnswerHtml', 'gradingCriteriaHtml'): return '풀이'
+    return '문제'
+
+def 수식뼈대(s):
+    t = h2t(s)
+    return re.sub(r'[가-힣ㄱ-ㅎㅏ-ㅣ\s.,·:;!?\'"~…「」『』]', '', t)  # 한글·문장부호 뺀 나머지(수·식·기호)
+
+def 큰수정(it):
+    """형순 님(12/11): 정답 바뀜·문제 자체가 틀린 것 따로 표시. 반환: '정답 바뀜' / '문제 내용' / '풀이 내용' / ''"""
+    js = [judge_cache for judge_cache in (it.get('_jA'), it.get('_jB')) if judge_cache]
+    iss = [x for j in js for x in j['iss'] if x['구분'] in ('변환 오류', '원본 오류') and x['edits']]
+    eds = [e for e in it.get('edits') or [] if e.get('src') != '규칙']
+    if any(e['field'] in ANSWER_FIELDS for e in eds) or any(j['정답판정'] == '틀림' for j in js): return '정답 바뀜'
+    big = set()
+    for x in iss:  # 변환 오류(HTML을 원본대로)는 뺌, 원본 자체가 틀린 것만
+        if x['구분'] != '원본 오류' or x['크기'] == '오타': continue
+        for e in x['edits']:
+            if x['크기'] == '내용' or 수식뼈대(e['find']) != 수식뼈대(e['replace']): big.add(칸위치(e['field']))
+    return '문제 내용' if '문제' in big else ('풀이 내용' if '풀이' in big else '')
+
+def settle(it, r, ja, who, jb=None):
+    it['단계'] = '확정'; it['edits'] = r['rule_edits'] + ja['edits']; it['누가'] = who
+    it['결과'] = '수정' if it['edits'] else ('HML 확인' if ja['원본'] else '깨끗')
+    if ja['원본']: it['원본오류'] = ja['원본']
+    it['_jA'], it['_jB'] = ja, jb
+    it['큰수정'] = 큰수정(it)
+    it.pop('_jA', None); it.pop('_jB', None)
+
+def step_old_same(S, recs):
+    """예전 규칙으로 사람에게 간 '두 검수자 같음' 문항 → 자동 확정"""
+    R = {r['key']: r for r in recs}; n = 0
+    for k, it in S['items'].items():
+        if it['단계'] == '사람' and k in R and ('같음' in str(it.get('이유')) or '정답 칸 수정' in str(it.get('이유'))):
+            ja = judge(R[k], it.get('A'))
+            if ja: settle(it, R[k], ja, 'AI 같음', judge(R[k], it.get('B'))); n += 1
+    if n: logline(S, f'두 검수자 같은 문항 {n}개 자동 확정(사람 확인 안 함)')
+
+def step_big(S, recs):
+    """이미 확정된 문항도 큰 수정 표시 다시 계산"""
+    R = {r['key']: r for r in recs}
+    for k, it in S['items'].items():
+        if it['단계'] != '확정' or k not in R or it.get('누가') == '사람': continue
+        it['_jA'], it['_jB'] = judge(R[k], it.get('A')), judge(R[k], it.get('B'))
+        it['큰수정'] = 큰수정(it); it.pop('_jA', None); it.pop('_jB', None)
+
+def step_compare(S, recs, rnd):
+    R = {r['key']: r for r in recs}; res = collect(rnd); n = {}
+    want = '대기' if rnd == 1 else '2라운드'
+    for k, it in S['items'].items():
+        if it['단계'] != want or k not in res or set(res[k]) != {'A', 'B'}: continue
+        r = R.get(k)
+        if not r: continue
+        ja, jb = judge(r, res[k]['A']), judge(r, res[k]['B'])
+        it['A'] = res[k]['A']; it['B'] = res[k]['B']; it[f'r{rnd}'] = {'A': res[k]['A'], 'B': res[k]['B']}
+        d, why = decide(r, ja, jb)
+        if d in ('깨끗', '수정'):
+            settle(it, r, ja, f'AI {rnd}라운드', jb)
+        elif d == '사람':
+            it['단계'] = '사람'; it['이유'] = why; it['같음'] = True
+        else:
+            it['단계'] = '2라운드' if rnd == 1 else '사람'; it['이유'] = why
+        it['이유'] = why; n[it['단계']] = n.get(it['단계'], 0) + 1
+    logline(S, f'{rnd}라운드 비교: ' + ', '.join(f'{k} {v}' for k, v in n.items()))
+
+# ───────── 사람 ─────────
+def human_files():
+    fs = glob.glob(os.path.join(HERE, '사람결정*.json'))
+    dl = os.path.join(os.path.expanduser('~'), 'Downloads')
+    fs += glob.glob(os.path.join(dl, '사람결정*.json'))
+    return sorted(set(fs), key=os.path.getmtime)
+
+def step_human_in(S, recs):
+    R = {r['key']: r for r in recs}; ans = load(ANS, {}); n = 0
+    for f in human_files():
+        j = load(f) or {}
+        if j.get('kind') != 'loopDecision': continue
+        for k, v in (j.get('items') or {}).items():
+            it = S['items'].get(k); r = R.get(k)
+            if not it or not r or it['단계'] != '사람' or not v.get('pick'): continue
+            pick = v['pick']
+            if pick in ('A', 'B'):
+                jj = judge(r, it.get(pick)); eds = (jj or {}).get('edits') or []
+                it['단계'] = '확정'; it['결과'] = '수정' if eds or r['rule_edits'] else '깨끗'; it['edits'] = r['rule_edits'] + eds
+                if jj and jj['원본']: it['원본오류'] = jj['원본']
+                it['_jA'] = jj; it['큰수정'] = 큰수정(it); it.pop('_jA', None)
+            elif pick == '그대로':
+                it['단계'] = '확정'; it['결과'] = '수정' if r['rule_edits'] else '깨끗'; it['edits'] = list(r['rule_edits'])
+            elif pick == '직접':
+                it['단계'] = '확정'; it['결과'] = '직접 수정'; it['edits'] = list(r['rule_edits'])
+            else: continue
+            it['누가'] = '사람'; it['메모'] = v.get('memo', '')
+            ans[k] = {'pick': pick, 'memo': v.get('memo', ''), 'edits': it['edits'], 'at': j.get('at') or now(), 'A': it.get('A'), 'B': it.get('B')}
+            n += 1
+    if n: save(ANS, ans); logline(S, f'사람 결정 반영 {n}문항 → 정답셋 {len(ans)}문항')
+
+def esc(s): return html.escape(str(s or ''))
+def opinion_html(r, v):
+    j = judge(r, v)
+    if not j: return '<i>결과 없음</i>'
+    out = [f'<div class="pd">풀이답 {esc(j["풀이답"])} · 정답 {esc(j["정답판정"])}</div>']
+    if not j['iss']: out.append('<div class="ok">문제 없음</div>')
+    for x in j['iss']:
+        out.append(f'<div class="is"><b>{esc(x["구분"])}</b> · {esc(x["위치"])} · {esc(x["내용"])}<br><small>{esc(x["근거"])}</small>')
+        for e in x['edits']:
+            out.append(f'<div class="ed"><span class="del">{esc(e["find"])}</span> → <span class="ins">{esc(e["replace"])}</span> <small>({esc(e["field"])})</small></div>')
+        out.append('</div>')
+    if j['bad']: out.append('<div class="bad">고칠안 문제: ' + esc('; '.join(j['bad'])) + '</div>')
+    if j['메모']: out.append(f'<div class="memo">메모: {esc(j["메모"])}</div>')
+    return ''.join(out)
+
+PAGE = r"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>사람 고르기</title><style>
+body{font-family:sans-serif;margin:0;background:#f4f5f7}header{position:sticky;top:0;background:#fff;border-bottom:1px solid #ddd;padding:10px 16px;z-index:9;display:flex;gap:12px;align-items:center}
+.card{background:#fff;margin:14px;padding:12px 14px;border:1px solid #ddd;border-radius:8px}.card.done{opacity:.55}
+.cols{display:flex;gap:12px}.cols>div{flex:1;min-width:0}.txt{white-space:pre-wrap;font-size:13px;background:#fafafa;border:1px solid #eee;padding:8px;max-height:260px;overflow:auto}
+img{max-width:100%;border:1px solid #eee}.op{border:2px solid #ddd;border-radius:8px;padding:8px;font-size:13px}.op.sel{border-color:#1a73e8;background:#eef4ff}
+.is{margin:6px 0}.ed{font-family:monospace;font-size:12px;margin:3px 0}.del{background:#fde2e2}.ins{background:#e2f6e2}.ok{color:#188038}.bad{color:#c5221f}
+button{padding:6px 12px;border:1px solid #bbb;border-radius:6px;background:#fff;cursor:pointer}button.on{background:#1a73e8;color:#fff;border-color:#1a73e8}
+.why{color:#a50;font-size:13px}textarea{width:100%;height:36px}</style></head><body>
+<header><b>사람 고르기</b><span id="cnt"></span><button onclick="saveIt()">결정 저장(파일)</button><small>저장하면 '다운로드'에 사람결정_….json 이 생기고, 루프가 알아서 읽습니다.</small></header>
+<div id="list"></div><script>
+const D=__DATA__;const KEY='loopDecision';let S={};try{S=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){}
+function put(){localStorage.setItem(KEY,JSON.stringify(S));draw()}
+function draw(){const L=document.getElementById('list');L.innerHTML='';let n=0;
+for(const it of D.items){const s=S[it.key]||{};if(s.pick)n++;const c=document.createElement('div');c.className='card'+(s.pick?' done':'');
+c.innerHTML=`<div><b>${it.sname} ${it.no}번</b> · 문항ID ${it.itemId} <span class="why">· ${it.why}</span></div>
+<div class="cols"><div><b>HTML(웹)</b><div class="txt">${it.html}</div></div><div><b>HML(원본)</b><div class="txt">${it.hml}</div></div></div>
+${it.caps.length?'<details><summary>캡처 보기</summary>'+it.caps.map(u=>'<img loading="lazy" src="'+u+'">').join('')+'</details>':''}
+${it.same?`<div style="margin-top:8px" class="op ${s.pick=='A'?'sel':''}"><b>AI 의견(두 검수자 같음)</b>${it.A}</div>`:`<div class="cols" style="margin-top:8px"><div class="op ${s.pick=='A'?'sel':''}"><b>A 의견</b>${it.A}</div><div class="op ${s.pick=='B'?'sel':''}"><b>B 의견</b>${it.B}</div></div>`}
+<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">${(it.same?[['A','맞음(이대로 고침)'],['그대로','아님(고칠 것 없음)'],['직접','직접 고침']]:[['A','A가 맞음'],['B','B가 맞음'],['그대로','둘 다 아님(고칠 것 없음)'],['직접','둘 다 아님(직접 고침)']]).map(([k,t])=>`<button class="${s.pick==k?'on':''}" data-k="${k}">${t}</button>`).join('')}</div>
+<textarea placeholder="메모(선택)">${s.memo||''}</textarea>`;
+c.querySelectorAll('button').forEach(b=>b.onclick=()=>{S[it.key]=Object.assign(S[it.key]||{},{pick:b.dataset.k});put()});
+c.querySelector('textarea').onchange=e=>{S[it.key]=Object.assign(S[it.key]||{},{memo:e.target.value});localStorage.setItem(KEY,JSON.stringify(S))};L.appendChild(c)}
+document.getElementById('cnt').textContent=n+' / '+D.items.length+' 고름'}
+function saveIt(){const t=new Date();const p=x=>String(x).padStart(2,'0');const name='사람결정_'+p(t.getMonth()+1)+p(t.getDate())+'_'+p(t.getHours())+p(t.getMinutes())+'.json';
+const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({kind:'loopDecision',made:D.made,at:t.toISOString(),items:S},null,1)],{type:'application/json'}));a.download=name;a.click()}
+draw();</script></body></html>"""
+
+def step_human_page(S, recs):
+    R = {r['key']: r for r in recs}; items = []
+    for k, it in S['items'].items():
+        if it['단계'] != '사람': continue
+        r = R.get(k)
+        if not r: continue
+        caps = [os.path.relpath(p, HERE).replace('\\', '/') for p in r['captures'].values()]
+        if '같음' in str(it.get('이유')) or '정답 칸 수정' in str(it.get('이유')): it['같음'] = True
+        items.append({'key': k, 'sname': r['sname'], 'no': r['no'], 'itemId': r['itemId'], 'why': esc(it.get('이유')),
+                      'html': esc('\n\n'.join(f'[{a}] {b}' for a, b in r['html'].items())),
+                      'hml': esc('\n\n'.join(f'[{a}] {b if b is not None else "(못 읽음)"}' for a, b in r['hml'].items())),
+                      'caps': caps, 'A': opinion_html(r, it.get('A')), 'B': opinion_html(r, it.get('B')), 'same': bool(it.get('같음'))})
+    p = os.path.join(HERE, '사람고르기.html')
+    if not items:
+        if os.path.exists(p): os.remove(p)
+        return 0
+    data = json.dumps({'made': datetime.datetime.now().strftime('%m%d%H%M'), 'items': items}, ensure_ascii=False).replace('</', '<\\/')
+    open(p, 'w', encoding='utf-8').write(PAGE.replace('__DATA__', data))
+    return len(items)
+
+# ───────── 결과 ─────────
+CMS_ITEM = 'https://itemcms.dongahub.com/item/all/detail.donga?itemId='
+CMP_PAGE = r"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>수정 비교</title>
+<script>window.MathJax={tex:{inlineMath:[['$','$']]},svg:{fontCache:'global'}};</script>
+<script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+<style>body{font-family:'Malgun Gothic',sans-serif;margin:0;background:#f4f4f4}
+header{position:sticky;top:0;background:#fff;border-bottom:1px solid #ccc;padding:8px 14px;z-index:9}
+header button{margin-right:6px}.it{background:#fff;margin:12px;padding:10px 14px;border:1px solid #ddd;border-radius:6px}
+.hd{font-weight:bold;margin-bottom:6px}.hd a{color:#0645ad}.tag{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;margin-right:6px;color:#fff}
+.t정답{background:#d33}.t문제{background:#e67e00}.t풀이{background:#2a7ae2}.t작은{background:#999}
+.f{margin:8px 0}.fn{font-size:12px;color:#666}.row{display:flex;gap:10px}.col{flex:1;border:1px solid #ddd;padding:6px;overflow:auto;max-height:600px}
+.col h4{margin:0 0 4px;font-size:12px;color:#888}mark.b{background:#fdd}mark.a{background:#cfc}.ed{font-size:12px;color:#444;background:#fafafa;padding:4px;margin-top:4px;white-space:pre-wrap}
+.hide{display:none}</style></head><body>
+<header><b>수정 비교</b> (왼쪽 수정 전 · 오른쪽 수정 후, 제목 누르면 CMS 문항) &nbsp;
+<button onclick="f('big')">큰 수정만</button><button onclick="f('all')">전체</button><span id="n"></span></header>
+<div id="L"></div>
+<script>const D=__DATA__;
+const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+function mk(h,list,cls){for(const t of list){if(t&&h.split(t).length==2)h=h.replace(t,'<mark class="'+cls+'">'+t+'</mark>')}return h}
+function draw(mode){const L=document.getElementById('L');L.innerHTML='';let n=0;
+for(const it of D){if(mode=='big'&&!it.big)continue;n++;
+const tg=it.big?'<span class="tag t'+it.big.slice(0,2)+'">'+it.big+'</span>':'<span class="tag t작은">작은 수정</span>';
+let h='<div class="it"><div class="hd">'+tg+'<a href="'+it.url+'" target="_blank">'+esc(it.sname)+' '+esc(it.no)+'번 ('+it.itemId+')</a> <small>'+esc(it.note||'')+'</small></div>';
+for(const f of it.fields){h+='<div class="f"><div class="fn">'+esc(f.name)+'</div><div class="row"><div class="col"><h4>수정 전</h4>'+mk(f.before,f.finds,'b')+'</div><div class="col"><h4>수정 후</h4>'+mk(f.after,f.reps,'a')+'</div></div>'
++'<div class="ed">'+f.eds.map(e=>esc(e.find)+'  →  '+esc(e.replace)).join('\n')+'</div></div>'}
+L.innerHTML+=h+'</div>'}
+document.getElementById('n').textContent=n+'문항';if(window.MathJax&&MathJax.typesetPromise)MathJax.typesetPromise()}
+function f(m){draw(m)}draw(D.some(x=>x.big)?'big':'all');</script></body></html>"""
+
+def step_cmp_page(S, R):
+    """형순 님(12/11): 큰 수정은 수정 전·후 HTML 양쪽 비교 + CMS 문항 연결"""
+    order = {'정답 바뀜': 0, '문제 내용': 1, '풀이 내용': 2, '': 3}; rows = []
+    for k, it in S['items'].items():
+        if it['단계'] != '확정' or it.get('결과') != '수정' or k not in R: continue
+        r = R[k]; after, _ = apply(r['raw'], it.get('edits') or []); fl = []
+        for fld in r['raw']:
+            if after.get(fld) == r['raw'][fld]: continue
+            eds = [e for e in it.get('edits') or [] if e['field'] == fld]
+            fl.append({'name': fld, 'before': r['raw'][fld], 'after': after[fld], 'eds': [{'find': e['find'], 'replace': e['replace']} for e in eds],
+                       'finds': [e['find'] for e in eds], 'reps': [e['replace'] for e in eds]})
+        if fl: rows.append({'itemId': r['itemId'], 'sname': r['sname'], 'no': r['no'], 'big': it.get('큰수정', ''), 'note': it.get('누가', ''),
+                            'url': CMS_ITEM + str(r['itemId']), 'fields': fl, '_o': (order.get(it.get('큰수정', ''), 3), r['sname'], int(re.sub(r'\D', '', str(r['no'])) or 0))})
+    rows.sort(key=lambda x: x.pop('_o'))
+    data = json.dumps(rows, ensure_ascii=False).replace('</', '<\\/')
+    open(os.path.join(HERE, '수정비교.html'), 'w', encoding='utf-8').write(CMP_PAGE.replace('__DATA__', data))
+    return sum(1 for x in rows if x['big']), len(rows)
+
+def step_output(S, recs):
+    R = {r['key']: r for r in recs}; out = []
+    for k, it in S['items'].items():
+        if it['단계'] != '확정' or it.get('결과') != '수정': continue
+        r = R[k]; after, bad = apply(r['raw'], it.get('edits') or [])
+        out.append({'itemId': r['itemId'], 'sid': r['sid'], 'sname': r['sname'], 'no': r['no'], 'state': '준비' if not bad else 'AI 확인 필요',
+                    'edits': [dict(e, src=e.get('src', 'AI')) for e in it.get('edits') or []], 'before': r['raw'], 'after': after, 'bad': bad,
+                    'issues': [], 'hml': [], 'orig': False, 'note': (it.get('큰수정') + ' · ' if it.get('큰수정') else '') + it.get('누가', ''),
+                    'big': it.get('큰수정', ''), 'answer_changed': it.get('큰수정') == '정답 바뀜',
+                    'capQ': os.path.relpath(r['captures'].get('Q', ''), os.path.dirname(HERE)) if r['captures'].get('Q') else '',
+                    'capA': os.path.relpath(r['captures'].get('A', ''), os.path.dirname(HERE)) if r['captures'].get('A') else ''})
+    save(os.path.join(HERE, '수정본_루프.json'), {'made': now(), 'from': 'loop', 'items': out})
+    cnt = {}
+    for it in S['items'].values():
+        key = it['단계'] + ('·' + it['결과'] if it.get('결과') else '')
+        cnt[key] = cnt.get(key, 0) + 1
+    ans = load(ANS, {})
+    lines = [f'루프 요약 ({now()})', f'문항 {len(S["items"])}', *[f'  {k}: {v}' for k, v in sorted(cnt.items())],
+             f'CMS에 넣을 수정본(수정본_루프.json): {len(out)}문항', f'정답셋(사람 결정 누적): {len(ans)}문항']
+    bigs = [(R[k], it['큰수정']) for k, it in S['items'].items() if it.get('큰수정') and k in R]
+    if bigs:
+        lines.append(f'큰 수정(정답 바뀜·문제/풀이 내용) {len(bigs)}문항 — 반영 전 보기 권함:')
+        order = {'정답 바뀜': 0, '문제 내용': 1, '풀이 내용': 2}
+        for r, b in sorted(bigs, key=lambda x: order[x[1]]): lines.append(f'  [{b}] {r["sname"]} {r["no"]}번 ({r["itemId"]})')
+    nb, na = step_cmp_page(S, R)
+    if na: lines.append(f'수정 비교 화면: 수정비교.html (큰 수정 {nb} · 전체 {na}, 제목 누르면 CMS 문항)')
+    hp = os.path.join(HERE, '사람고르기.html')
+    if os.path.exists(hp): lines.append('사람이 볼 것: 사람고르기.html')
+    open(os.path.join(HERE, '루프_요약.txt'), 'w', encoding='utf-8').write('\n'.join(lines) + '\n')
+    with open(os.path.join(HERE, '루프_결과.csv'), 'w', encoding='utf-8-sig', newline='') as fp:
+        w = csv.writer(fp); w.writerow(['시험지', '번호', '문항ID', '단계', '결과', '누가', '이유', '고칠 곳 수', '원본 오류(HML도 확인)', '큰 수정'])
+        for k, it in S['items'].items():
+            r = R.get(k) or {}
+            w.writerow([r.get('sname'), r.get('no'), r.get('itemId'), it['단계'], it.get('결과', ''), it.get('누가', ''), it.get('이유', ''), len(it.get('edits') or []), ', '.join(it.get('원본오류') or []), it.get('큰수정', '')])
+    print('\n'.join(lines))
+
+# ───────── 명령 ─────────
+def cmd_돌리기(a):
+    os.makedirs(WORK, exist_ok=True)
+    S = st_load(); recs = records()
+    if not recs: sys.exit('자료 폴더(루프\\자료)에 받은 시험지가 없습니다.')
+    for r in recs:
+        if r['key'] not in S['items']: S['items'][r['key']] = {'단계': '대기'}
+    logline(S, f'문항 {len(recs)}개 (규칙힌트 있는 문항 {sum(1 for r in recs if r["규칙힌트"])}, 캡처 볼 문항 {sum(1 for r in recs if r["캡처필요"])})')
+    step_human_in(S, recs); step_old_same(S, recs); step_big(S, recs); st_save(S)
+    for rnd in (1, 2):
+        made = make_bundles(S, recs, rnd, a.크기)
+        if made: logline(S, f'{rnd}라운드 묶음 {made}개 새로 만듦')
+        if bundles(rnd) and any(v['단계'] == ('대기' if rnd == 1 else '2라운드') for v in S['items'].values()):
+            run_codex(a, rnd)
+        step_compare(S, recs, rnd); st_save(S)
+    n = step_human_page(S, recs)
+    if n: logline(S, f'사람고르기.html: {n}문항')
+    step_output(S, recs); st_save(S)
+
+def cmd_상태(a):
+    S = st_load(); cnt = {}
+    for it in S['items'].values(): cnt[it['단계']] = cnt.get(it['단계'], 0) + 1
+    print(cnt)
+    for b, keys in {**bundles(1), **bundles(2)}.items():
+        rnd = b[1]
+        print(b, 'A 남음', remaining(b, keys, f'A{rnd}'), 'B 남음', remaining(b, keys, f'B{rnd}'))
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('명령', choices=['돌리기', '상태'])
+    ap.add_argument('--B', default='', help='계정 B의 CODEX_HOME(예: D:\\codex_B)')
+    ap.add_argument('--창', type=int, default=3, help='계정당 동시 실행 수')
+    ap.add_argument('--크기', type=int, default=15, help='묶음당 문항 수')
+    ap.add_argument('--모델', default='gpt-6.1-terra')
+    ap.add_argument('--강도', default='high')
+    ap.add_argument('--한도대기', type=int, default=60)
+    ap.add_argument('--codex', default='', help='codex 실행 파일(시험용)')
+    a = ap.parse_args()
+    {'돌리기': cmd_돌리기, '상태': cmd_상태}[a.명령](a)
+
+if __name__ == '__main__': main()
