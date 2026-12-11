@@ -228,6 +228,7 @@ def make_bundles(S, recs, rnd, size):
     R = {r['key']: r for r in recs}
     if rnd == 1: todo = [k for k, v in S['items'].items() if v['단계'] == '대기' and k not in have]
     elif rnd == 'h': todo = [k for k, v in S['items'].items() if hml_target(v) and k not in have and k in R]
+    elif rnd == 'v': todo = [k for k, v in S['items'].items() if v['단계'] == '검증' and k not in have and k in R]
     else: todo = [k for k, v in S['items'].items() if v['단계'] == '2라운드' and k not in have]
     if not todo: return 0
     used = [int(m.group(1)) for f in glob.glob(os.path.join(WORK, pre + '*.json')) for m in [re.search(r'_(\d+)\.json$', f)] if m]
@@ -257,11 +258,11 @@ def got(b, t): return ((load(rpath(b, t)) or {}).get('items')) or {}
 def remaining(b, keys, t): g = got(b, t); return sum(1 for k in keys if k not in g)
 
 # ───────── Codex 실행 (A=생성자, B=검증자, 서로 결과 안 봄) ─────────
-def run_codex(a, rnd):
+def run_codex(a, rnd, accs=('A', 'B')):
     codex = a.codex or shutil.which('codex') or shutil.which('codex.cmd')
     if not codex: sys.exit('codex 명령을 찾지 못했습니다(PATH 확인).')
-    agents_name = 'AGENTS_HML.md' if rnd == 'h' else f'AGENTS_{rnd}라운드.md'
-    AG = AGENTS_H if rnd == 'h' else (AGENTS_1 if rnd == 1 else AGENTS_2)
+    agents_name = 'AGENTS_HML.md' if rnd == 'h' else ('AGENTS_1라운드.md' if rnd == 'v' else f'AGENTS_{rnd}라운드.md')
+    AG = AGENTS_H if rnd == 'h' else (AGENTS_1 if rnd in (1, 'v') else AGENTS_2)
     open(os.path.join(WORK, agents_name), 'w', encoding='utf-8').write(AG)
     open(os.path.join(WORK, 'AGENTS.md'), 'w', encoding='utf-8').write(AG)
     os.makedirs(RES, exist_ok=True); os.makedirs(LOG, exist_ok=True)
@@ -276,7 +277,7 @@ def run_codex(a, rnd):
     if not a.B: print('계정 B 경로(--B)가 없어 B도 계정 A로 돌립니다(시험용).')
     # 일감 = (묶음, 태그) — 태그 A/B 는 각자 계정으로
     tagof = lambda acc: f'{acc}{rnd}'
-    todo = [(b, acc) for b in sorted(B) for acc in ('A', 'B') if remaining(b, B[b], tagof(acc)) > 0]
+    todo = [(b, acc) for b in sorted(B) for acc in accs if remaining(b, B[b], tagof(acc)) > 0]
     slots = {'A': a.창, 'B': a.창}; stopped = set(); running = {}; noprog = {}
     total = len(todo)
     print(f'{"HML" if rnd == "h" else rnd}라운드: 묶음 {len(B)}개 × A·B = 일감 {total}개 · 모델 {a.모델} · 강도 {a.강도}')
@@ -438,6 +439,43 @@ def step_big(S, recs):
         if it['단계'] != '확정' or k not in R or it.get('누가') == '사람': continue
         it['_jA'], it['_jB'] = judge(R[k], it.get('A')), judge(R[k], it.get('B'))
         it['큰수정'] = 큰수정(it); it.pop('_jA', None); it.pop('_jB', None)
+
+def sampled(k):
+    """깨끗한 문항 중 B가 다시 볼 표본(10%, 문항마다 고정)"""
+    import hashlib
+    return int(hashlib.md5(k.encode('utf-8')).hexdigest(), 16) % 10 == 0
+
+def step_a_only(S, recs):
+    """형순 님(12/11 토큰 절약): A가 먼저 전부 봄. A가 깨끗하다고 본 문항은 표본 10%만 B 검증, 나머지는 A만으로 확정.
+    A가 고칠 것·확인 필요를 낸 문항은 B가 따로(A 답 안 보고) 봄."""
+    R = {r['key']: r for r in recs}; res = collect(1); n = {}
+    for k, it in S['items'].items():
+        if it['단계'] != '대기' or k not in R or 'A' not in res.get(k, {}): continue
+        if 'B' in res[k]: continue   # 예전 방식(둘 다 돈 문항)은 step_compare가 처리
+        ja = judge(R[k], res[k]['A']); it['A'] = res[k]['A']
+        clean = ja and not ja['iss'] and ja['정답판정'] != '틀림' and not ja['bad']
+        if clean and not sampled(k):
+            settle(it, R[k], ja, 'A만(깨끗)'); it['이유'] = 'A 깨끗'
+        else:
+            it['단계'] = '검증'; it['표본'] = bool(clean)
+        n[it['단계']] = n.get(it['단계'], 0) + 1
+    if n: logline(S, 'A 먼저: ' + ', '.join(f'{k} {v}' for k, v in n.items()))
+
+def step_verify(S, recs):
+    R = {r['key']: r for r in recs}; resv = collect('v'); n = {}; smp = S.setdefault('표본', {})
+    for k, it in S['items'].items():
+        if it['단계'] != '검증' or k not in R or 'B' not in resv.get(k, {}): continue
+        r = R[k]; ja, jb = judge(r, it.get('A')), judge(r, resv[k]['B'])
+        it['B'] = resv[k]['B']; it['r1'] = {'A': it.get('A'), 'B': it['B']}
+        d, why = decide(r, ja, jb)
+        if it.get('표본'): smp[k] = d in ('깨끗', '수정')
+        if d in ('깨끗', '수정'): settle(it, r, ja, 'AI 1라운드', jb)
+        else: it['단계'] = '2라운드'
+        it['이유'] = why; n[it['단계']] = n.get(it['단계'], 0) + 1
+    if n: logline(S, 'B 검증: ' + ', '.join(f'{k} {v}' for k, v in n.items()))
+    if smp:
+        ok = sum(1 for v in smp.values() if v); rate = ok / len(smp)
+        logline(S, f'표본 정확도(A 깨끗 → B도 같음): {ok}/{len(smp)} = {rate:.1%}' + (' ⚠ 95% 미만' if rate < 0.95 and len(smp) >= 20 else ''))
 
 def step_compare(S, recs, rnd):
     R = {r['key']: r for r in recs}; res = collect(rnd); n = {}
@@ -713,12 +751,19 @@ def cmd_돌리기(a):
         if r['key'] not in S['items']: S['items'][r['key']] = {'단계': '대기'}
     logline(S, f'문항 {len(recs)}개 (규칙힌트 있는 문항 {sum(1 for r in recs if r["규칙힌트"])}, 캡처 볼 문항 {sum(1 for r in recs if r["캡처필요"])})')
     step_human_in(S, recs); step_old_same(S, recs); step_big(S, recs); st_save(S)
-    for rnd in (1, 2):
-        made = make_bundles(S, recs, rnd, a.크기)
-        if made: logline(S, f'{rnd}라운드 묶음 {made}개 새로 만듦')
-        if bundles(rnd) and any(v['단계'] == ('대기' if rnd == 1 else '2라운드') for v in S['items'].values()):
-            run_codex(a, rnd)
-        step_compare(S, recs, rnd); st_save(S)
+    # 1라운드: A 먼저 전부 → 고칠 것 있는 문항·표본만 B
+    made = make_bundles(S, recs, 1, a.크기)
+    if made: logline(S, f'1라운드 묶음 {made}개 새로 만듦')
+    if bundles(1) and any(v['단계'] == '대기' for v in S['items'].values()): run_codex(a, 1, ('A',))
+    step_compare(S, recs, 1); step_a_only(S, recs); st_save(S)
+    made = make_bundles(S, recs, 'v', a.크기)
+    if made: logline(S, f'B 검증 묶음 {made}개 새로 만듦')
+    if bundles('v') and any(v['단계'] == '검증' for v in S['items'].values()): run_codex(a, 'v', ('B',))
+    step_verify(S, recs); st_save(S)
+    made = make_bundles(S, recs, 2, a.크기)
+    if made: logline(S, f'2라운드 묶음 {made}개 새로 만듦')
+    if bundles(2) and any(v['단계'] == '2라운드' for v in S['items'].values()): run_codex(a, 2)
+    step_compare(S, recs, 2); st_save(S)
     made = make_bundles(S, recs, 'h', a.크기)
     if made: logline(S, f'HML 묶음 {made}개 새로 만듦')
     if any(hml_target(v) for v in S['items'].values()) and bundles('h'): run_codex(a, 'h')
@@ -731,7 +776,7 @@ def cmd_상태(a):
     S = st_load(); cnt = {}
     for it in S['items'].values(): cnt[it['단계']] = cnt.get(it['단계'], 0) + 1
     print(cnt)
-    for b, keys in {**bundles(1), **bundles(2), **bundles('h')}.items():
+    for b, keys in {**bundles(1), **bundles('v'), **bundles(2), **bundles('h')}.items():
         rnd = b[1]
         print(b, 'A 남음', remaining(b, keys, f'A{rnd}'), 'B 남음', remaining(b, keys, f'B{rnd}'))
 
@@ -740,7 +785,7 @@ def main():
     ap.add_argument('명령', choices=['돌리기', '상태'])
     ap.add_argument('--B', default='', help='계정 B의 CODEX_HOME(예: D:\\codex_B)')
     ap.add_argument('--창', type=int, default=3, help='계정당 동시 실행 수')
-    ap.add_argument('--크기', type=int, default=15, help='묶음당 문항 수')
+    ap.add_argument('--크기', type=int, default=30, help='묶음당 문항 수')
     ap.add_argument('--모델', default='gpt-6.1-terra')
     ap.add_argument('--강도', default='high')
     ap.add_argument('--한도대기', type=int, default=60)
