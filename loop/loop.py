@@ -259,6 +259,7 @@ def make_bundles(S, recs, rnd, size):
     elif rnd == 'h': todo = [k for k, v in S['items'].items() if hml_target(v) and k not in have and k in R]
     elif rnd == 'v': todo = [k for k, v in S['items'].items() if v['단계'] == '검증' and k not in have and k in R]
     elif rnd == 'c': todo = [k for k, v in S['items'].items() if c_target(v) and k not in have and k in R]
+    elif rnd == 'd': todo = [k for k, v in S['items'].items() if d_target(v) and k not in have and k in R]
     else: todo = [k for k, v in S['items'].items() if v['단계'] == '2라운드' and k not in have]
     if not todo: return 0
     gen = {}
@@ -286,8 +287,9 @@ def make_bundles(S, recs, rnd, size):
             x = {key: r[key] for key in ('key', 'no', 'itemId', 'html', 'raw', 'hml', '캡처필요', '규칙힌트')}
             x['captures'] = r['captures'] if r['캡처필요'] else {}
             x['캡처있음(필요하면)'] = r['captures']
-            if rnd in (2, 'c'):
+            if rnd in (2, 'c', 'd'):
                 x['의견A'] = S['items'][k].get('A'); x['의견B'] = S['items'][k].get('B')
+            if rnd == 'd' and S['items'][k].get('심판'): x['의견C'] = S['items'][k].get('심판')
             items.append(x)
         save(os.path.join(WORK, f'{pre}{n:02d}.json'), {'묶음': n, '라운드': rnd, '생성엔진': g, 'items': items}); n += 1; made += 1
     return made
@@ -343,6 +345,7 @@ def run_codex(a, rnd, accs=('A', 'B')):
     hslots = {h: a.창 for h in homes}
     if rnd == 'c': homes = {}; hslots = {}   # 심판은 Claude만
     if a.claude > 0: homes['클로드'] = 'CLAUDE'; hslots['클로드'] = a.claude
+    if rnd == 'd': homes.pop('클로드', None); hslots.pop('클로드', None)   # 센 모델 심판은 Codex만
     hstop = set(); jobhome = {}
     if a.claude > 0:
         claude = shutil.which('claude') or shutil.which('claude.cmd') or 'claude'
@@ -353,7 +356,7 @@ def run_codex(a, rnd, accs=('A', 'B')):
     slots = {'A': a.창, 'B': a.창}; stopped = set(); running = {}; noprog = {}
     if pool: slots[accs[0]] = sum(hslots.values())
     total = len(todo)
-    print(f'{"HML" if rnd == "h" else rnd}라운드: 묶음 {len(B)}개 × A·B = 일감 {total}개 · 모델 {a.모델} · 강도 {a.강도}')
+    print(f'{"HML" if rnd == "h" else rnd}라운드: 묶음 {len(B)}개 × A·B = 일감 {total}개 · 모델 {a.심판모델 if rnd == "d" else a.모델} · 강도 {a.심판강도 if rnd == "d" else a.강도}')
     def start(b, acc):
         env = dict(os.environ); home = accounts[acc]
         if pool:
@@ -376,7 +379,8 @@ def run_codex(a, rnd, accs=('A', 'B')):
                 running[(b, acc)] = (p, remaining(b, B[b], t), lf, time.time()); return
         if home: env['CODEX_HOME'] = home
         t = tagof(acc)
-        cmd = [codex, 'exec'] + X + (['-m', a.모델] if a.모델 else []) + (['-c', f'model_reasoning_effort={a.강도}'] if a.강도 and CFG else []) + ['-']
+        mdl, eff = (a.심판모델, a.심판강도) if rnd == 'd' else (a.모델, a.강도)
+        cmd = [codex, 'exec'] + X + (['-m', mdl] if mdl else []) + (['-c', f'model_reasoning_effort={eff}'] if eff and CFG else []) + ['-']
         lf = open(os.path.join(LOG, f'{b}.{t}.log'), 'a', encoding='utf-8', errors='replace')
         lf.write(f'\n===== {now()} 계정 {acc} 시작\n'); lf.flush()
         p = subprocess.Popen(cmd, cwd=WORK, env=env, stdin=subprocess.PIPE, stdout=lf, stderr=subprocess.STDOUT)
@@ -588,19 +592,35 @@ def c_target(it):
     """형순 님(12/12) '사람 확인도 루프 돌리자': 2라운드 뒤에도 달라 사람에게 간 문항 → Claude가 세 번째로 봄"""
     return it.get('단계') == '사람' and not it.get('같음') and not it.get('심판') and it.get('누가') != '사람' and it.get('A') and it.get('B')
 
-def step_judge3(S, recs):
-    R = {r['key']: r for r in recs}; res = collect('c'); n = {}
+def d_target(it):
+    """12/12 형순 님(월요일까지 계속): Claude 심판 뒤에도 사람에 남은 문항 → 더 센 Codex 모델(--심판모델)이 네 번째로 봄"""
+    return it.get('단계') == '사람' and not it.get('같음') and not it.get('심판2') and it.get('누가') != '사람' and it.get('A') and it.get('B')
+
+def step_judge3(S, recs, rnd='c'):
+    key, tgt, label = ('심판', c_target, 'Claude') if rnd == 'c' else ('심판2', d_target, '센 모델')
+    R = {r['key']: r for r in recs}; res = collect(rnd); n = {}
     for k, it in S['items'].items():
-        if not c_target(it) or k not in R or 'A' not in res.get(k, {}): continue
-        r = R[k]; jc = judge(r, res[k]['A']); it['심판'] = res[k]['A']
-        for side in ('A', 'B'):
+        if not tgt(it) or k not in R or 'A' not in res.get(k, {}): continue
+        r = R[k]; jc = judge(r, res[k]['A']); it[key] = res[k]['A']
+        sides = ('A', 'B') + (('심판',) if rnd == 'd' and it.get('심판') else ())
+        for side in sides:
             jo = judge(r, it.get(side)); d, why = decide(r, jc, jo)
             if d in ('깨끗', '수정'):
-                settle(it, r, jc, f'AI 심판(Claude=의견{side})', jo); it['이유'] = f'심판이 의견{side}와 같음'; it['탈락의견'] = it.get('B' if side == 'A' else 'A'); break
+                settle(it, r, jc, f'AI 심판({label}=의견{side})', jo); it['이유'] = f'{label} 심판이 의견{side}와 같음'; break
         else:
-            it['이유'] = str(it.get('이유', '')) + ' / 심판도 다름'
+            it['이유'] = str(it.get('이유', '')) + f' / {label} 심판도 다름'
         n[it['단계']] = n.get(it['단계'], 0) + 1
-    if n: logline(S, '심판(Claude): ' + ', '.join(f'{k} {v}' for k, v in n.items()))
+    if n: logline(S, f'심판({label}): ' + ', '.join(f'{k} {v}' for k, v in n.items()))
+
+def step_rule_fix(S, recs):
+    """12/12 검토 반영: 예전 규칙으로 'A만(깨끗)' 확정된 문항 중 판단불가·풀이답 없음 → 검증으로 되돌림(한 번만)"""
+    R = {r['key']: r for r in recs}; n = 0
+    for k, it in S['items'].items():
+        if it.get('단계') != '확정' or it.get('누가') != 'A만(깨끗)' or it.get('규칙재검') or k not in R: continue
+        a = it.get('A') or {}
+        if a.get('정답판정') != '맞음' or not str(a.get('풀이답') or '').strip():
+            it['단계'] = '검증'; it['표본'] = False; it['규칙재검'] = True; n += 1
+    if n: logline(S, f'판단불가·풀이답 없음으로 깨끗 확정됐던 문항 검증으로 되돌림: {n}')
 
 def step_verify(S, recs):
     R = {r['key']: r for r in recs}; resv = collect('v'); n = {}; smp = S.setdefault('표본', {})
@@ -949,7 +969,7 @@ def cmd_돌리기(a):
     made = make_bundles(S, recs, 1, a.크기)
     if made: logline(S, f'1라운드 묶음 {made}개 새로 만듦')
     if bundles(1) and any(v['단계'] == '대기' for v in S['items'].values()): run_codex(a, 1, ('A',))
-    step_compare(S, recs, 1); step_a_only(S, recs); step_claude_capfix(S, recs); st_save(S)
+    step_compare(S, recs, 1); step_a_only(S, recs); step_claude_capfix(S, recs); step_rule_fix(S, recs); st_save(S)
     made = make_bundles(S, recs, 'v', a.크기)
     if made: logline(S, f'B 검증 묶음 {made}개 새로 만듦')
     if bundles('v') and any(v['단계'] == '검증' for v in S['items'].values()): run_codex(a, 'v', ('B',))
@@ -963,6 +983,11 @@ def cmd_돌리기(a):
         if made: logline(S, f'심판 묶음 {made}개 새로 만듦')
         if bundles('c') and any(c_target(v) for v in S['items'].values()): run_codex(a, 'c', ('A',))
         step_judge3(S, recs); st_save(S)
+    if a.심판모델:
+        made = make_bundles(S, recs, 'd', a.크기)
+        if made: logline(S, f'센 모델 심판 묶음 {made}개 새로 만듦')
+        if bundles('d') and any(d_target(v) for v in S['items'].values()): run_codex(a, 'd', ('A',))
+        step_judge3(S, recs, 'd'); st_save(S)
     made = make_bundles(S, recs, 'h', a.크기)
     if made: logline(S, f'HML 묶음 {made}개 새로 만듦')
     if any(hml_target(v) for v in S['items'].values()) and bundles('h'): run_codex(a, 'h')
@@ -975,7 +1000,7 @@ def cmd_상태(a):
     S = st_load(); cnt = {}
     for it in S['items'].values(): cnt[it['단계']] = cnt.get(it['단계'], 0) + 1
     print(cnt)
-    for b, keys in {**bundles(1), **bundles('v'), **bundles(2), **bundles('c'), **bundles('h')}.items():
+    for b, keys in {**bundles(1), **bundles('v'), **bundles(2), **bundles('c'), **bundles('d'), **bundles('h')}.items():
         rnd = b[1]
         print(b, 'A 남음', remaining(b, keys, f'A{rnd}'), 'B 남음', remaining(b, keys, f'B{rnd}'))
 
@@ -992,6 +1017,8 @@ def main():
     ap.add_argument('--한도대기', type=int, default=60)
     ap.add_argument('--claude', type=int, default=0, help='1라운드·검증에 Claude(claude -p)도 이만큼 동시에 돌림')
     ap.add_argument('--claude모델', default='claude-opus-5-5')
+    ap.add_argument('--심판모델', default='', help='사람에 남은 문항을 한 번 더 볼 Codex 모델(예 gpt-6.3-astra)')
+    ap.add_argument('--심판강도', default='max')
     ap.add_argument('--codex', default='', help='codex 실행 파일(시험용)')
     a = ap.parse_args()
     {'돌리기': cmd_돌리기, '상태': cmd_상태, '표본': cmd_표본}[a.명령](a)
