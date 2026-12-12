@@ -141,7 +141,7 @@ def records():
             if '[표 ' in allhml: hint.append('표 있음(HML 표 칸은 | 로 구분, 글자로 대조. 칸 배치가 애매할 때만 캡처)')
             recs.append({'key': f'{sid}#{no}', 'sid': sid, 'sname': sname, 'folder': folder, 'no': no, 'itemId': iid,
                          'html': txt, 'raw': raw, 'hml': hm, 'captures': caps, '캡처필요': why_cap, '규칙힌트': hint,
-                         'rule_edits': rule_edits(raw)})
+                         'rule_edits': rule_edits(raw), 'grading': d.get('grading') or {}})
     # 재검수(12/12): 대상문항.txt(문항ID 한 줄에 하나)가 있으면 그 문항만
     tf = os.path.join(HERE, '대상문항.txt')
     if os.path.exists(tf):
@@ -217,6 +217,30 @@ AGENTS_H = r"""# 검수 루프 HML 단계 (Codex 작업 지시)
 PROMPT = ('이 폴더의 {agents}를 따른다(상위 폴더의 다른 AGENTS.md는 무시). {b} 끝까지 해 줘. 묶음 파일은 {b}.json, '
           '결과 파일은 결과/{b}.{t}.json. 남은 문항이 0이 될 때까지 멈추지 말고 5문항마다 저장하면서 계속한다. 사용자에게 묻지 않는다.')
 
+RULES_FILE = os.path.join(HERE, '규칙집.md')
+def rules_text():
+    try: return '\n\n' + open(RULES_FILE, encoding='utf-8').read()
+    except Exception: return ''
+
+# ───────── 반영 전 검사(AI와 별개로 무조건) ─────────
+def _unesc(s, ch): return len(re.findall(r'(?<!\\)' + re.escape(ch), s or ''))
+def gate(r, after, edits, hml):
+    """형순 님(12/12): CMS 반영 직전 프로그램 검사. 걸리면 반영하지 않음(이유 목록)"""
+    why = []
+    for f in {e['field'] for e in edits}:
+        b, a = r['raw'].get(f, ''), after.get(f, '')
+        if _unesc(b, '$') % 2 == 0 and _unesc(a, '$') % 2: why.append(f'{f}: $ 짝 안 맞음')
+        if _unesc(b, '{') - _unesc(b, '}') != _unesc(a, '{') - _unesc(a, '}'): why.append(f'{f}: {{ }} 짝 바뀜')
+        if b.count('\\left') - b.count('\\right') != a.count('\\left') - a.count('\\right'): why.append(f'{f}: left/right 짝 바뀜')
+        if b.strip() and not re.sub(r'<[^>]+>|\s', '', a): why.append(f'{f}: 칸이 비게 됨')
+        if a.count('\u1736') + a.count('∥') > b.count('\u1736') + b.count('∥'): why.append(f'{f}: 평행 기호 규칙(//) 어김')
+    g = r.get('grading') or {}
+    if g and str(g.get('mode', '')).lower() not in ('choice', 'choices', 'multiple') and not g.get('choices') and not str(g.get('value') or '').strip():
+        why.append('주관식 OMR 정답 비어 있음')
+    for e in hml or []:
+        if not (e.get('eq') or e.get('text')) or not str(e.get('to', '')).strip(): why.append('HML 수정안 find/to 비어 있음')
+    return why
+
 # ───────── 상태 ─────────
 def st_load(): return load(STATE, {'items': {}, 'log': []})
 def st_save(S): save(STATE, S)
@@ -269,8 +293,10 @@ def run_codex(a, rnd, accs=('A', 'B')):
     if not codex: sys.exit('codex 명령을 찾지 못했습니다(PATH 확인).')
     agents_name = 'AGENTS_HML.md' if rnd == 'h' else ('AGENTS_1라운드.md' if rnd == 'v' else f'AGENTS_{rnd}라운드.md')
     AG = AGENTS_H if rnd == 'h' else (AGENTS_1 if rnd in (1, 'v') else AGENTS_2)
+    AG = AG + rules_text()   # 형순 님(12/12): 규칙집 하나를 Codex·Claude가 같이 읽음
     open(os.path.join(WORK, agents_name), 'w', encoding='utf-8').write(AG)
     open(os.path.join(WORK, 'AGENTS.md'), 'w', encoding='utf-8').write(AG)
+    open(os.path.join(WORK, 'CLAUDE.md'), 'w', encoding='utf-8').write(AG)
     os.makedirs(RES, exist_ok=True); os.makedirs(LOG, exist_ok=True)
     try: HELP = subprocess.run([codex, 'exec', '--help'], capture_output=True, timeout=60).stdout.decode('utf-8', 'replace')
     except Exception: HELP = ''
@@ -291,7 +317,6 @@ def run_codex(a, rnd, accs=('A', 'B')):
     if a.claude > 0: homes['클로드'] = 'CLAUDE'; hslots['클로드'] = a.claude
     hstop = set(); jobhome = {}
     if a.claude > 0:
-        open(os.path.join(WORK, 'CLAUDE.md'), 'w', encoding='utf-8').write(AG)
         claude = shutil.which('claude') or shutil.which('claude.cmd') or 'claude'
     if not a.B: print('계정 B 경로(--B)가 없어 B도 계정 A로 돌립니다(시험용).')
     # 일감 = (묶음, 태그) — 태그 A/B 는 각자 계정으로
@@ -782,7 +807,9 @@ def step_output(S, recs):
     for k, it in S['items'].items():
         if it['단계'] != '확정' or it.get('결과') != '수정': continue
         r = R[k]; after, bad = apply(r['raw'], it.get('edits') or [])
-        out.append({'itemId': r['itemId'], 'sid': r['sid'], 'sname': r['sname'], 'no': r['no'], 'state': '준비' if not bad else 'AI 확인 필요',
+        hm = [dict({e['kind']: e['find']}, slot=e['slot'], to=e['to'], nth=e['nth'], why=e['why']) for e in ((it.get('HML') or {}).get('edits') or [])] if (it.get('HML') or {}).get('st') == '확정' else []
+        gw = gate(r, after, it.get('edits') or [], hm)
+        out.append({'gate': gw,'itemId': r['itemId'], 'sid': r['sid'], 'sname': r['sname'], 'no': r['no'], 'state': ('AI 확인 필요' if bad else ('검사 걸림' if gw else '준비')),
                     'edits': [dict(e, src=e.get('src', 'AI')) for e in it.get('edits') or []], 'before': r['raw'], 'after': after, 'bad': bad,
                     'issues': [], 'hml': [], 'orig': False, 'note': (it.get('큰수정') + ' · ' if it.get('큰수정') else '') + it.get('누가', ''),
                     'big': it.get('큰수정', ''), 'answer_changed': it.get('큰수정') == '정답 바뀜',
@@ -797,7 +824,9 @@ def step_output(S, recs):
         cnt[key] = cnt.get(key, 0) + 1
     ans = load(ANS, {})
     lines = [f'루프 요약 ({now()})', f'문항 {len(S["items"])}', *[f'  {k}: {v}' for k, v in sorted(cnt.items())],
-             f'CMS에 넣을 수정본(수정본_루프.json): {len(out)}문항', f'정답셋(사람 결정 누적): {len(ans)}문항']
+             f'CMS에 넣을 수정본(수정본_루프.json): {len(out)}문항 (준비 {sum(1 for o in out if o["state"] == "준비")} · 반영 전 검사 걸림 {sum(1 for o in out if o["state"] == "검사 걸림")})', f'정답셋(사람 결정 누적): {len(ans)}문항']
+    for o in out:
+        if o['state'] == '검사 걸림': lines.append(f'  [검사 걸림] {o["sname"]} {o["no"]}번 ({o["itemId"]}): ' + '; '.join(o['gate'][:3]))
     bigs = [(R[k], it['큰수정']) for k, it in S['items'].items() if it.get('큰수정') and k in R]
     if bigs:
         lines.append(f'큰 수정(정답 바뀜·문제/풀이 내용) {len(bigs)}문항 — 반영 전 보기 권함:')
