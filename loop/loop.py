@@ -261,11 +261,26 @@ def make_bundles(S, recs, rnd, size):
     elif rnd == 'c': todo = [k for k, v in S['items'].items() if c_target(v) and k not in have and k in R]
     else: todo = [k for k, v in S['items'].items() if v['단계'] == '2라운드' and k not in have]
     if not todo: return 0
+    gen = {}
+    if rnd == 'v':
+        m = load(os.path.join(WORK, '엔진.json'), {}); kb = {key: b for b, keys in bundles(1).items() for key in keys}
+        def g1(b):
+            if not b: return ''
+            if m.get(f'{b}.A1'): return m[f'{b}.A1']
+            try: t = open(os.path.join(LOG, f'{b}.A1.log'), encoding='utf-8', errors='replace').read()
+            except Exception: return ''
+            return '클로드' if '클로드 시작' in t else ('계정B' if a_B_first() else '계정A')
+        gen = {k: g1(kb.get(k)) for k in todo}
+        todo = sorted(todo, key=lambda k: gen[k])
     used = [int(m.group(1)) for f in glob.glob(os.path.join(WORK, pre + '*.json')) for m in [re.search(r'_(\d+)\.json$', f)] if m]
     n = max(used or [0]) + 1; made = 0
-    for i in range(0, len(todo), size):
+    chunks = []
+    for g in sorted(set(gen.values())) if gen else ['']:
+        part = [k for k in todo if gen.get(k, '') == g] if gen else todo
+        chunks += [(g, part[i:i + size]) for i in range(0, len(part), size)]
+    for g, chunk in chunks:
         items = []
-        for k in todo[i:i + size]:
+        for k in chunk:
             r = R[k]
             if rnd == 'h': items.append(hml_item(S['items'][k], r)); continue
             x = {key: r[key] for key in ('key', 'no', 'itemId', 'html', 'raw', 'hml', '캡처필요', '규칙힌트')}
@@ -274,8 +289,21 @@ def make_bundles(S, recs, rnd, size):
             if rnd in (2, 'c'):
                 x['의견A'] = S['items'][k].get('A'); x['의견B'] = S['items'][k].get('B')
             items.append(x)
-        save(os.path.join(WORK, f'{pre}{n:02d}.json'), {'묶음': n, '라운드': rnd, 'items': items}); n += 1; made += 1
+        save(os.path.join(WORK, f'{pre}{n:02d}.json'), {'묶음': n, '라운드': rnd, '생성엔진': g, 'items': items}); n += 1; made += 1
     return made
+
+def a_B_first(): return True   # 기본 --먼저 B(1라운드 Codex는 B 계정)
+
+def eng_note(b, t, who):
+    """묶음·태그별로 어느 모델/계정이 봤는지 기록(작업\\엔진.json)"""
+    f = os.path.join(WORK, '엔진.json'); m = load(f, {}); m[f'{b}.{t}'] = who; save(f, m)
+
+def eng_of(k):
+    """문항 k의 1라운드 생성 엔진"""
+    m = load(os.path.join(WORK, '엔진.json'), {})
+    for b, keys in bundles(1).items():
+        if k in keys: return m.get(f'{b}.A1', '')
+    return ''
 
 def bundles(rnd):
     out = {}
@@ -329,8 +357,14 @@ def run_codex(a, rnd, accs=('A', 'B')):
     def start(b, acc):
         env = dict(os.environ); home = accounts[acc]
         if pool:
-            h = max((x for x in homes if x not in hstop), key=lambda x: hslots[x])
+            # 12/12 검토 반영: 검증·심판은 생성한 쪽과 다른 모델(그다음 다른 계정)을 먼저 고름
+            gen = (load(os.path.join(WORK, b + '.json')) or {}).get('생성엔진') or ''
+            fam = lambda x: 'claude' if x == '클로드' else 'codex'
+            cand = [x for x in homes if x not in hstop and hslots[x] > 0] or [x for x in homes if x not in hstop]
+            h = max(cand, key=lambda x: (bool(gen) and fam(x) != fam(gen), x != gen, hslots[x]))
             hslots[h] -= 1; jobhome[(b, acc)] = h; home = homes[h]
+        eng_note(b, tagof(acc), '클로드' if home == 'CLAUDE' else ('계정B' if home and home == a.B else '계정A'))
+        if pool:
             if home == 'CLAUDE':
                 t = tagof(acc)
                 # 파일 읽기·쓰기만 허용(작업 폴더 안 편집 자동 승인)
@@ -452,7 +486,8 @@ def decide(r, ja, jb):
     if ja['flat'] != jb['flat']: return None, '고친 결과가 다름'
     if ja['원본'] != jb['원본']: return None, '원본 오류 판단이 다름'
     if ja['확인'] or jb['확인']: return None, '확인 필요라고 함'
-    if ja['정답판정'] != jb['정답판정'] and '틀림' in (ja['정답판정'], jb['정답판정']): return None, '정답판정 다름'
+    if ja['정답판정'] != jb['정답판정']: return None, '정답판정 다름'
+    if ja['정답판정'] != '맞음' and not ja['edits']: return None, f'정답판정 {ja["정답판정"]}인데 고칠안 없음'
     # 같음
     # 형순 님(12/11): 두 검수자가 같으면 원본 오류·정답 칸도 그냥 고침
     return ('수정' if ja['edits'] or r['rule_edits'] else '깨끗'), '두 검수자 같음'
@@ -483,6 +518,7 @@ def settle(it, r, ja, who, jb=None):
     it['단계'] = '확정'; it['edits'] = r['rule_edits'] + ja['edits']; it['누가'] = who
     it['결과'] = '수정' if it['edits'] else ('HML 확인' if ja['원본'] else '깨끗')
     if ja['원본']: it['원본오류'] = ja['원본']
+    it['채택원본'] = [{k2: x[k2] for k2 in ('구분', '위치', '내용', '근거', '크기', 'edits') if k2 in x} for x in ja['iss'] if x['구분'] == '원본 오류']
     it['_jA'], it['_jB'] = ja, jb
     it['큰수정'] = 큰수정(it)
     it.pop('_jA', None); it.pop('_jB', None)
@@ -504,10 +540,12 @@ def step_big(S, recs):
         it['_jA'], it['_jB'] = judge(R[k], it.get('A')), judge(R[k], it.get('B'))
         it['큰수정'] = 큰수정(it); it.pop('_jA', None); it.pop('_jB', None)
 
-def sampled(k):
-    """깨끗한 문항 중 B가 다시 볼 표본(10%, 문항마다 고정)"""
+def sampled(k, r=None):
+    """깨끗한 문항 중 B가 다시 볼 표본(문항마다 고정). 12/12 검토 반영: 그림·HML 못 읽음·규칙힌트 문항은 30%, 나머지 10%"""
     import hashlib
-    return int(hashlib.md5(k.encode('utf-8')).hexdigest(), 16) % 10 == 0
+    h = int(hashlib.md5(k.encode('utf-8')).hexdigest(), 16) % 10
+    risky = bool(r and (r.get('캡처필요') or r.get('규칙힌트')))
+    return h < 3 if risky else h == 0
 
 def step_a_only(S, recs):
     """형순 님(12/11 토큰 절약): A가 먼저 전부 봄. A가 깨끗하다고 본 문항은 표본 10%만 B 검증, 나머지는 A만으로 확정.
@@ -517,8 +555,9 @@ def step_a_only(S, recs):
         if it['단계'] != '대기' or k not in R or 'A' not in res.get(k, {}): continue
         if 'B' in res[k]: continue   # 예전 방식(둘 다 돈 문항)은 step_compare가 처리
         ja = judge(R[k], res[k]['A']); it['A'] = res[k]['A']
-        clean = ja and not ja['iss'] and ja['정답판정'] != '틀림' and not ja['bad']
-        if clean and not sampled(k):
+        # 12/12 검토 반영: '맞음'이고 풀이답이 있을 때만 깨끗(판단불가·빈 결과는 검증으로)
+        clean = ja and not ja['iss'] and ja['정답판정'] == '맞음' and str(ja.get('풀이답') or '').strip() and not ja['bad']
+        if clean and not sampled(k, R[k]):
             settle(it, R[k], ja, 'A만(깨끗)'); it['이유'] = 'A 깨끗'
         else:
             it['단계'] = '검증'; it['표본'] = bool(clean)
@@ -557,7 +596,7 @@ def step_judge3(S, recs):
         for side in ('A', 'B'):
             jo = judge(r, it.get(side)); d, why = decide(r, jc, jo)
             if d in ('깨끗', '수정'):
-                settle(it, r, jc, f'AI 심판(Claude=의견{side})', jo); it['이유'] = f'심판이 의견{side}와 같음'; break
+                settle(it, r, jc, f'AI 심판(Claude=의견{side})', jo); it['이유'] = f'심판이 의견{side}와 같음'; it['탈락의견'] = it.get('B' if side == 'A' else 'A'); break
         else:
             it['이유'] = str(it.get('이유', '')) + ' / 심판도 다름'
         n[it['단계']] = n.get(it['단계'], 0) + 1
@@ -710,10 +749,10 @@ def hml_parsed(r):
     return {'question': parse_hml(os.path.join(fd, f"{r['itemId']}_Q.hml")), 'explain': parse_hml(os.path.join(fd, f"{r['itemId']}_A.hml"))}
 
 def hml_target(it):
-    return it.get('단계') == '확정' and it.get('원본오류') and it.get('결과') == '수정' and not it.get('HML') and it.get('누가') != '사람'
+    return it.get('단계') == '확정' and it.get('원본오류') and it.get('결과') in ('수정', 'HML 확인') and not it.get('HML') and it.get('누가') != '사람'
 
 def hml_item(it, r):
-    iss = [x for x in (norm_issue(y) for y in ((it.get('A') or {}).get('문제점') or [])) if x and x['구분'] == '원본 오류']
+    iss = it.get('채택원본') or [x for x in (norm_issue(y) for y in ((it.get('A') or {}).get('문제점') or [])) if x and x['구분'] == '원본 오류']
     after, _ = apply(r['raw'], it.get('edits') or [])
     return {'key': r['key'], 'no': r['no'], 'itemId': r['itemId'], '원본오류': iss, 'HML': hml_parsed(r),
             'HTML고친뒤': {k: h2t(v) for k, v in after.items()}, 'captures': r['captures']}
@@ -805,10 +844,14 @@ def step_cmp_page(S, R):
 def step_output(S, recs):
     R = {r['key']: r for r in recs}; out = []
     for k, it in S['items'].items():
-        if it['단계'] != '확정' or it.get('결과') != '수정': continue
+        hst = (it.get('HML') or {}).get('st')
+        if it['단계'] != '확정' or k not in R: continue
+        if it.get('결과') != '수정' and not (it.get('결과') == 'HML 확인' and hst == '확정'): continue
         r = R[k]; after, bad = apply(r['raw'], it.get('edits') or [])
         hm = [dict({e['kind']: e['find']}, slot=e['slot'], to=e['to'], nth=e['nth'], why=e['why']) for e in ((it.get('HML') or {}).get('edits') or [])] if (it.get('HML') or {}).get('st') == '확정' else []
         gw = gate(r, after, it.get('edits') or [], hm)
+        # 12/12 검토 반영: 원본 오류인데 HML 수정이 확정(또는 불필요)이 아니면 HTML만 먼저 넣지 않음
+        if it.get('원본오류') and hst not in ('확정', '불필요'): gw = gw + [f'HML 수정 {hst or "대기"}(HTML만 반영 안 함)']
         out.append({'gate': gw,'itemId': r['itemId'], 'sid': r['sid'], 'sname': r['sname'], 'no': r['no'], 'state': ('AI 확인 필요' if bad else ('검사 걸림' if gw else '준비')),
                     'edits': [dict(e, src=e.get('src', 'AI')) for e in it.get('edits') or []], 'before': r['raw'], 'after': after, 'bad': bad,
                     'issues': [], 'hml': [], 'orig': False, 'note': (it.get('큰수정') + ' · ' if it.get('큰수정') else '') + it.get('누가', ''),
