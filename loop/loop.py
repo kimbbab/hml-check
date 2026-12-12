@@ -806,9 +806,10 @@ header button{margin-right:6px}.it{background:#fff;margin:12px;padding:10px 14px
 .t정답{background:#d33}.t문제{background:#e67e00}.t풀이{background:#2a7ae2}.t작은{background:#999}
 .f{margin:8px 0}.fn{font-size:12px;color:#666}.row{display:flex;gap:10px}.col{flex:1;border:1px solid #ddd;padding:6px;overflow:auto;max-height:600px}
 .col h4{margin:0 0 4px;font-size:12px;color:#888}mark.b{background:#fdd}mark.a{background:#cfc}.ed{font-size:12px;color:#444;background:#fafafa;padding:4px;margin-top:4px;white-space:pre-wrap}
-.hide{display:none}</style></head><body>
+.hide{display:none}.jd{margin-top:8px}.jd button{margin-right:6px}.jd .on{outline:3px solid #333}.why{font-size:12px;color:#a40;margin:4px 0}</style></head><body>
 <header><b>수정 비교</b> (왼쪽 수정 전 · 오른쪽 수정 후, 제목 누르면 CMS 문항) &nbsp;
-<button onclick="f('big')">큰 수정만</button><button onclick="f('all')">전체</button><span id="n"></span></header>
+<button onclick="f('big')">큰 수정만</button><button onclick="f('all')">전체</button><span id="n"></span>
+&nbsp; <b id="cnt"></b> <button onclick="save()" style="background:#2a7ae2;color:#fff">판정 저장(다운로드)</button></header>
 <div id="L"></div>
 <script>const D=__DATA__;
 const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
@@ -816,17 +817,28 @@ function mk(h,list,cls){for(const t of list){if(t&&h.split(t).length==2)h=h.repl
 function draw(mode){const L=document.getElementById('L');L.innerHTML='';let n=0;
 for(const it of D){if(mode=='big'&&!it.big)continue;n++;
 const tg=it.big?'<span class="tag t'+it.big.slice(0,2)+'">'+it.big+'</span>':'<span class="tag t작은">작은 수정</span>';
-let h='<div class="it"><div class="hd">'+tg+'<a href="'+it.url+'" target="_blank">'+esc(it.sname)+' '+esc(it.no)+'번 ('+it.itemId+')</a> <small>'+esc(it.note||'')+'</small></div>';
+let h='<div class="it"><div class="hd">'+tg+'<a href="'+it.url+'" target="_blank">'+esc(it.sname)+' '+esc(it.no)+'번 ('+it.itemId+')</a> <small>'+esc(it.note||'')+'</small></div>'
++(it.why?'<div class="why">AI 이유: '+esc(it.why)+'</div>':'');
 for(const f of it.fields){h+='<div class="f"><div class="fn">'+esc(f.name)+'</div><div class="row"><div class="col"><h4>수정 전</h4>'+mk(f.before,f.finds,'b')+'</div><div class="col"><h4>수정 후</h4>'+mk(f.after,f.reps,'a')+'</div></div>'
 +'<div class="ed">'+f.eds.map(e=>esc(e.find)+'  →  '+esc(e.replace)).join('\n')+'</div></div>'}
+const v=(J[it.itemId]||{}).v||'';
+h+='<div class="jd">이 수정이 맞나요? <button class="'+(v=='ok'?'on':'')+'" onclick="j(\''+it.itemId+'\',\'ok\')">✓ 맞음</button><button class="'+(v=='bad'?'on':'')+'" onclick="j(\''+it.itemId+'\',\'bad\')">✗ 틀림(되돌림)</button>'
++'<input size="40" placeholder="메모" value="'+esc((J[it.itemId]||{}).memo||'')+'" onchange="m(\''+it.itemId+'\',this.value)"></div>';
 L.innerHTML+=h+'</div>'}
 document.getElementById('n').textContent=n+'문항';if(window.MathJax&&MathJax.typesetPromise)MathJax.typesetPromise()}
-function f(m){draw(m)}draw(D.some(x=>x.big)?'big':'all');</script></body></html>"""
+const KEY='bigCheck_'+location.pathname;let J=JSON.parse(localStorage.getItem(KEY)||'{}');let MODE='big';
+function cnt(){const a=Object.values(J);document.getElementById('cnt').textContent='맞음 '+a.filter(x=>x.v=='ok').length+' · 틀림 '+a.filter(x=>x.v=='bad').length}
+function j(id,v){J[id]=Object.assign(J[id]||{},{v});localStorage.setItem(KEY,JSON.stringify(J));draw(MODE);cnt()}
+function m(id,t){J[id]=Object.assign(J[id]||{},{memo:t});localStorage.setItem(KEY,JSON.stringify(J))}
+function save(){const b=new Blob([JSON.stringify({kind:'bigCheck',at:new Date().toISOString(),page:location.pathname.split('/').pop(),d:J},null,1)],{type:'application/json'});
+const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='큰수정확인_'+new Date().toISOString().slice(0,16).replace(/[:T]/g,'')+'.json';a.click()}
+function f(m){MODE=m;draw(m)}MODE=D.some(x=>x.big)?'big':'all';draw(MODE);cnt();</script></body></html>"""
 
-def step_cmp_page(S, R):
-    """형순 님(12/11): 큰 수정은 수정 전·후 HTML 양쪽 비교 + CMS 문항 연결"""
+def step_cmp_page(S, R, keys=None, fname='수정비교.html'):
+    """형순 님(12/11): 큰 수정은 수정 전·후 HTML 양쪽 비교 + CMS 문항 연결. 12/12: 문항마다 맞음/틀림 판정 → 큰수정확인_*.json"""
     order = {'정답 바뀜': 0, '문제 내용': 1, '풀이 내용': 2, '': 3}; rows = []
     for k, it in S['items'].items():
+        if keys is not None and k not in keys: continue
         if it['단계'] != '확정' or it.get('결과') != '수정' or k not in R: continue
         r = R[k]; after, _ = apply(r['raw'], it.get('edits') or []); fl = []
         for fld in r['raw']:
@@ -834,12 +846,42 @@ def step_cmp_page(S, R):
             eds = [e for e in it.get('edits') or [] if e['field'] == fld]
             fl.append({'name': fld, 'before': r['raw'][fld], 'after': after[fld], 'eds': [{'find': e['find'], 'replace': e['replace']} for e in eds],
                        'finds': [e['find'] for e in eds], 'reps': [e['replace'] for e in eds]})
-        if fl: rows.append({'itemId': r['itemId'], 'sname': r['sname'], 'no': r['no'], 'big': it.get('큰수정', ''), 'note': it.get('누가', ''),
+        why = ' / '.join(f"[{x.get('위치', '')}] {x.get('내용', '')} — {x.get('근거', '')}" for x in (it.get('채택원본') or []))[:400]
+        if fl: rows.append({'itemId': r['itemId'], 'sname': r['sname'], 'no': r['no'], 'big': it.get('큰수정', ''), 'note': it.get('누가', ''), 'why': why,
                             'url': CMS_ITEM + str(r['itemId']), 'fields': fl, '_o': (order.get(it.get('큰수정', ''), 3), r['sname'], int(re.sub(r'\D', '', str(r['no'])) or 0))})
     rows.sort(key=lambda x: x.pop('_o'))
     data = json.dumps(rows, ensure_ascii=False).replace('</', '<\\/')
-    open(os.path.join(HERE, '수정비교.html'), 'w', encoding='utf-8').write(CMP_PAGE.replace('__DATA__', data))
+    open(os.path.join(HERE, fname), 'w', encoding='utf-8').write(CMP_PAGE.replace('__DATA__', data))
     return sum(1 for x in rows if x['big']), len(rows)
+
+def step_big_in(S, recs):
+    """형순 님 큰 수정 판정(큰수정확인_*.json, 루프 폴더나 다운로드) → it['큰확인'] = ok/bad"""
+    byid = {r['itemId']: r['key'] for r in recs}; n = {}
+    dl = os.path.join(os.path.expanduser('~'), 'Downloads')
+    for f in sorted(set(glob.glob(os.path.join(HERE, '큰수정확인*.json')) + glob.glob(os.path.join(dl, '큰수정확인*.json'))), key=os.path.getmtime):
+        j = load(f) or {}
+        if j.get('kind') != 'bigCheck': continue
+        for iid, v in (j.get('d') or {}).items():
+            k = byid.get(str(iid)); it = S['items'].get(k) if k else None
+            if not it or v.get('v') not in ('ok', 'bad'): continue
+            if it.get('큰확인') != v['v']: n[v['v']] = n.get(v['v'], 0) + 1
+            it['큰확인'] = v['v']; it['큰확인메모'] = v.get('memo', '')
+    if n: logline(S, '큰 수정 판정 읽음: ' + ', '.join(f'{k} {v}' for k, v in n.items()))
+
+def cmd_표본(a):
+    """12/12 형순 님: 이미 넣은 큰 수정 중 50개 표본 → 수정비교_표본50.html (반영됨.txt 있으면 그 문항 중에서)"""
+    import random
+    S = st_load(); recs = records(); R = {r['key']: r for r in recs}
+    done = set(open(os.path.join(HERE, '반영됨.txt'), encoding='utf-8').read().split()) if os.path.exists(os.path.join(HERE, '반영됨.txt')) else None
+    pool = [k for k, it in S['items'].items() if it.get('단계') == '확정' and it.get('결과') == '수정' and it.get('큰수정') and k in R and (done is None or R[k]['itemId'] in done)]
+    rnd = random.Random(1212); by = {}
+    for k in pool: by.setdefault(S['items'][k]['큰수정'], []).append(k)
+    n = min(a.표본수, len(pool)); pick = []
+    for t, ks in by.items():
+        m = max(1, round(n * len(ks) / len(pool))); rnd.shuffle(ks); pick += ks[:m]
+    pick = set(pick[:n] if len(pick) > n else pick)
+    nb, na = step_cmp_page(S, R, keys=pick, fname=f'수정비교_표본{n}.html')
+    print(f'수정비교_표본{n}.html: {na}문항 (' + ', '.join(f'{t} {sum(1 for k in pick if S["items"][k]["큰수정"] == t)}' for t in by) + ')')
 
 def step_output(S, recs):
     R = {r['key']: r for r in recs}; out = []
@@ -852,7 +894,10 @@ def step_output(S, recs):
         gw = gate(r, after, it.get('edits') or [], hm)
         # 12/12 검토 반영: 원본 오류인데 HML 수정이 확정(또는 불필요)이 아니면 HTML만 먼저 넣지 않음
         if it.get('원본오류') and hst not in ('확정', '불필요'): gw = gw + [f'HML 수정 {hst or "대기"}(HTML만 반영 안 함)']
-        out.append({'gate': gw,'itemId': r['itemId'], 'sid': r['sid'], 'sname': r['sname'], 'no': r['no'], 'state': ('AI 확인 필요' if bad else ('검사 걸림' if gw else '준비')),
+        # 12/12 형순 님: 큰 수정은 형순 님이 수정비교.html에서 ✓ 한 것만 반영
+        wait_big = bool(it.get('큰수정')) and it.get('큰확인') != 'ok'
+        if it.get('큰확인') == 'bad': gw = gw + ['형순 님 판정: 틀림']
+        out.append({'gate': gw,'itemId': r['itemId'], 'sid': r['sid'], 'sname': r['sname'], 'no': r['no'], 'state': ('AI 확인 필요' if bad else ('검사 걸림' if gw else ('승인 대기' if wait_big else '준비'))),
                     'edits': [dict(e, src=e.get('src', 'AI')) for e in it.get('edits') or []], 'before': r['raw'], 'after': after, 'bad': bad,
                     'issues': [], 'hml': [], 'orig': False, 'note': (it.get('큰수정') + ' · ' if it.get('큰수정') else '') + it.get('누가', ''),
                     'big': it.get('큰수정', ''), 'answer_changed': it.get('큰수정') == '정답 바뀜',
@@ -899,7 +944,7 @@ def cmd_돌리기(a):
     for r in recs:
         if r['key'] not in S['items']: S['items'][r['key']] = {'단계': '대기'}
     logline(S, f'문항 {len(recs)}개 (규칙힌트 있는 문항 {sum(1 for r in recs if r["규칙힌트"])}, 캡처 볼 문항 {sum(1 for r in recs if r["캡처필요"])})')
-    step_human_in(S, recs); step_old_same(S, recs); step_big(S, recs); st_save(S)
+    step_human_in(S, recs); step_old_same(S, recs); step_big(S, recs); step_big_in(S, recs); st_save(S)
     # 1라운드: A 먼저 전부 → 고칠 것 있는 문항·표본만 B
     made = make_bundles(S, recs, 1, a.크기)
     if made: logline(S, f'1라운드 묶음 {made}개 새로 만듦')
@@ -936,7 +981,8 @@ def cmd_상태(a):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('명령', choices=['돌리기', '상태'])
+    ap.add_argument('명령', choices=['돌리기', '상태', '표본'])
+    ap.add_argument('--표본수', type=int, default=50)
     ap.add_argument('--B', default='', help='계정 B의 CODEX_HOME(예: D:\\codex_B)')
     ap.add_argument('--창', type=int, default=3, help='계정당 동시 실행 수')
     ap.add_argument('--크기', type=int, default=30, help='묶음당 문항 수')
@@ -948,6 +994,6 @@ def main():
     ap.add_argument('--claude모델', default='claude-opus-5-5')
     ap.add_argument('--codex', default='', help='codex 실행 파일(시험용)')
     a = ap.parse_args()
-    {'돌리기': cmd_돌리기, '상태': cmd_상태}[a.명령](a)
+    {'돌리기': cmd_돌리기, '상태': cmd_상태, '표본': cmd_표본}[a.명령](a)
 
 if __name__ == '__main__': main()
