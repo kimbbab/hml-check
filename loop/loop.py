@@ -142,6 +142,11 @@ def records():
             recs.append({'key': f'{sid}#{no}', 'sid': sid, 'sname': sname, 'folder': folder, 'no': no, 'itemId': iid,
                          'html': txt, 'raw': raw, 'hml': hm, 'captures': caps, '캡처필요': why_cap, '규칙힌트': hint,
                          'rule_edits': rule_edits(raw)})
+    # 재검수(12/12): 대상문항.txt(문항ID 한 줄에 하나)가 있으면 그 문항만
+    tf = os.path.join(HERE, '대상문항.txt')
+    if os.path.exists(tf):
+        want = set(open(tf, encoding='utf-8').read().split())
+        recs = [r for r in recs if r['itemId'] in want]
     return recs
 
 # ───────── Codex 지시 ─────────

@@ -3,7 +3,7 @@
 //   items.json(HTML, 문항마다 captureN), source.hml(시험지 원고), hml\{ID}_Q|A.hml(문항별 최신), captures\{ID}_Q|A.png(최신), OMR_정답.csv, 받기기록.json
 // 최신 버전은 문항 상세 페이지의 이미지 주소에서 Q·A 따로 읽음(고친 쪽만 새 번호). 그래도 없으면(403) 처음 버전(1).
 // 사용: await window.__loopGet([102535,104058], 4)  → 진행은 window.__loopGetState
-window.__loopGet = async function (ids, conc, doneFlag) {
+window.__loopGet = async function (ids, conc, doneFlag, base) {
   conc = conc || 4;
   const L = window.__loopGetState = { log: [], state: 'start', exams: [] };
   const log = m => { L.log.push(m); L.last = m; };
@@ -11,7 +11,7 @@ window.__loopGet = async function (ids, conc, doneFlag) {
     const db = await new Promise((res, rej) => { const r = indexedDB.open('hmlAi3'); r.onsuccess = () => res(r.result); r.onerror = rej; });
     const root = await new Promise(r => { const q = db.transaction('kv').objectStore('kv').get('root'); q.onsuccess = () => r(q.result); });
     if (!root || (await root.queryPermission({ mode: 'readwrite' })) !== 'granted') throw new Error('HML_DOWNLOAD 폴더 권한 없음(옆 칸에서 폴더를 한 번 골라야 함)');
-    const loopDir = await (await root.getDirectoryHandle('루프', { create: true })).getDirectoryHandle('자료', { create: true });
+    const loopDir = await (await root.getDirectoryHandle(base || '루프', { create: true })).getDirectoryHandle('자료', { create: true });
     const safe = s => String(s || '').replace(/[\\/:*"<>|?]/g, '_').trim();
     const csvEsc = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
     async function wf(dir, name, data) { for (let t = 0; ; t++) { try { const fh = await dir.getFileHandle(name, { create: true }); const w = await fh.createWritable(); await w.write(data); await w.close(); return; } catch (e) { if (t >= 2) throw e; await new Promise(r => setTimeout(r, 1500)); } } }
