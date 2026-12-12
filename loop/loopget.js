@@ -3,7 +3,8 @@
 //   items.json(HTML, 문항마다 captureN), source.hml(시험지 원고), hml\{ID}_Q|A.hml(문항별 최신), captures\{ID}_Q|A.png(최신), OMR_정답.csv, 받기기록.json
 // 최신 버전은 문항 상세 페이지의 이미지 주소에서 Q·A 따로 읽음(고친 쪽만 새 번호). 그래도 없으면(403) 처음 버전(1).
 // 사용: await window.__loopGet([102535,104058], 4)  → 진행은 window.__loopGetState
-window.__loopGet = async function (ids, conc, doneFlag, base) {
+window.__loopGet = async function (ids, conc, doneFlag, base, only) {
+  const ONLY = only ? new Set([].concat(only).map(String)) : null;
   conc = conc || 4;
   const L = window.__loopGetState = { log: [], state: 'start', exams: [] };
   const log = m => { L.log.push(m); L.last = m; };
@@ -31,8 +32,8 @@ window.__loopGet = async function (ids, conc, doneFlag, base) {
       const folder = safe(id + '_' + name); const dir = await loopDir.getDirectoryHandle(folder, { create: true });
       const cap = await dir.getDirectoryHandle('captures', { create: true }); const hd = await dir.getDirectoryHandle('hml', { create: true });
       const btn = d.querySelector('[data-download-url]');
-      if (btn) { const r = await fetch('/file/download.donga?' + new URLSearchParams({ url: btn.dataset.downloadUrl })); await wf(dir, 'source.hml', await r.blob()); }
-      const cards = [...d.querySelectorAll('.card')].map(c => { const h = c.querySelector(':scope > .card-header'); const m = h && h.textContent.match(/#([\d-]+)\s*문항ID\s*(\d+)/); const q = c.querySelector(':scope > .card-body .qv-item script'); return m && q ? { no: m[1], itemId: m[2], data: JSON.parse(q.textContent) } : null; }).filter(Boolean);
+      if (btn && !ONLY) { const r = await fetch('/file/download.donga?' + new URLSearchParams({ url: btn.dataset.downloadUrl })); await wf(dir, 'source.hml', await r.blob()); }
+      const cards = [...d.querySelectorAll('.card')].map(c => { const h = c.querySelector(':scope > .card-header'); const m = h && h.textContent.match(/#([\d-]+)\s*문항ID\s*(\d+)/); const q = c.querySelector(':scope > .card-body .qv-item script'); return m && q ? { no: m[1], itemId: m[2], data: JSON.parse(q.textContent) } : null; }).filter(Boolean).filter(c => !ONLY || ONLY.has(String(c.itemId)));
       const passages = [...d.querySelectorAll('.qv-passage script')].map((sc, i) => ({ no: '지문' + (i + 1), data: JSON.parse(sc.textContent) }));
       const ex = { id, name, folder, n: cards.length, done: 0, capOk: 0, hmlOk: 0, fail: [], older: [], newN: 0, noN: 0 }; L.exams.push(ex); log(folder + ' 문항 ' + cards.length);
       let i = 0;
