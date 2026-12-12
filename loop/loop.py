@@ -229,6 +229,7 @@ def make_bundles(S, recs, rnd, size):
     if rnd == 1: todo = [k for k, v in S['items'].items() if v['단계'] == '대기' and k not in have]
     elif rnd == 'h': todo = [k for k, v in S['items'].items() if hml_target(v) and k not in have and k in R]
     elif rnd == 'v': todo = [k for k, v in S['items'].items() if v['단계'] == '검증' and k not in have and k in R]
+    elif rnd == 'c': todo = [k for k, v in S['items'].items() if c_target(v) and k not in have and k in R]
     else: todo = [k for k, v in S['items'].items() if v['단계'] == '2라운드' and k not in have]
     if not todo: return 0
     used = [int(m.group(1)) for f in glob.glob(os.path.join(WORK, pre + '*.json')) for m in [re.search(r'_(\d+)\.json$', f)] if m]
@@ -241,7 +242,7 @@ def make_bundles(S, recs, rnd, size):
             x = {key: r[key] for key in ('key', 'no', 'itemId', 'html', 'raw', 'hml', '캡처필요', '규칙힌트')}
             x['captures'] = r['captures'] if r['캡처필요'] else {}
             x['캡처있음(필요하면)'] = r['captures']
-            if rnd == 2:
+            if rnd in (2, 'c'):
                 x['의견A'] = S['items'][k].get('A'); x['의견B'] = S['items'][k].get('B')
             items.append(x)
         save(os.path.join(WORK, f'{pre}{n:02d}.json'), {'묶음': n, '라운드': rnd, 'items': items}); n += 1; made += 1
@@ -281,6 +282,7 @@ def run_codex(a, rnd, accs=('A', 'B')):
     if a.먼저 == '둘' and a.B: homes = {'계정A': None, '계정B': a.B}
     else: homes = {'계정' + ('B' if accounts[accs[0]] else 'A'): accounts[accs[0]]}
     hslots = {h: a.창 for h in homes}
+    if rnd == 'c': homes = {}; hslots = {}   # 심판은 Claude만
     if a.claude > 0: homes['클로드'] = 'CLAUDE'; hslots['클로드'] = a.claude
     hstop = set(); jobhome = {}
     if a.claude > 0:
@@ -512,6 +514,24 @@ def step_claude_capfix(S, recs):
         if it.get('단계') == '확정' and it.get('누가') == 'A만(깨끗)':
             it['단계'] = '검증'; it['표본'] = False; it['캡처재검'] = True; n += 1
     if n: logline(S, f'Claude 캡처 못 본 문항 검증으로 되돌림: {n}')
+
+def c_target(it):
+    """형순 님(12/12) '사람 확인도 루프 돌리자': 2라운드 뒤에도 달라 사람에게 간 문항 → Claude가 세 번째로 봄"""
+    return it.get('단계') == '사람' and not it.get('같음') and not it.get('심판') and it.get('누가') != '사람' and it.get('A') and it.get('B')
+
+def step_judge3(S, recs):
+    R = {r['key']: r for r in recs}; res = collect('c'); n = {}
+    for k, it in S['items'].items():
+        if not c_target(it) or k not in R or 'A' not in res.get(k, {}): continue
+        r = R[k]; jc = judge(r, res[k]['A']); it['심판'] = res[k]['A']
+        for side in ('A', 'B'):
+            jo = judge(r, it.get(side)); d, why = decide(r, jc, jo)
+            if d in ('깨끗', '수정'):
+                settle(it, r, jc, f'AI 심판(Claude=의견{side})', jo); it['이유'] = f'심판이 의견{side}와 같음'; break
+        else:
+            it['이유'] = str(it.get('이유', '')) + ' / 심판도 다름'
+        n[it['단계']] = n.get(it['단계'], 0) + 1
+    if n: logline(S, '심판(Claude): ' + ', '.join(f'{k} {v}' for k, v in n.items()))
 
 def step_verify(S, recs):
     R = {r['key']: r for r in recs}; resv = collect('v'); n = {}; smp = S.setdefault('표본', {})
@@ -816,6 +836,11 @@ def cmd_돌리기(a):
     if made: logline(S, f'2라운드 묶음 {made}개 새로 만듦')
     if bundles(2) and any(v['단계'] == '2라운드' for v in S['items'].values()): run_codex(a, 2)
     step_compare(S, recs, 2); st_save(S)
+    if a.claude > 0:
+        made = make_bundles(S, recs, 'c', a.크기)
+        if made: logline(S, f'심판 묶음 {made}개 새로 만듦')
+        if bundles('c') and any(c_target(v) for v in S['items'].values()): run_codex(a, 'c', ('A',))
+        step_judge3(S, recs); st_save(S)
     made = make_bundles(S, recs, 'h', a.크기)
     if made: logline(S, f'HML 묶음 {made}개 새로 만듦')
     if any(hml_target(v) for v in S['items'].values()) and bundles('h'): run_codex(a, 'h')
@@ -828,7 +853,7 @@ def cmd_상태(a):
     S = st_load(); cnt = {}
     for it in S['items'].values(): cnt[it['단계']] = cnt.get(it['단계'], 0) + 1
     print(cnt)
-    for b, keys in {**bundles(1), **bundles('v'), **bundles(2), **bundles('h')}.items():
+    for b, keys in {**bundles(1), **bundles('v'), **bundles(2), **bundles('c'), **bundles('h')}.items():
         rnd = b[1]
         print(b, 'A 남음', remaining(b, keys, f'A{rnd}'), 'B 남음', remaining(b, keys, f'B{rnd}'))
 
