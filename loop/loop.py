@@ -126,6 +126,10 @@ def records():
                 p = os.path.join(fd, 'hml', f'{iid}_{s}.hml')
                 hm[lab] = hml_text(p) if os.path.exists(p) else None
             caps = {s: os.path.join(fd, 'captures', f'{iid}_{s}.png') for s in ('Q', 'A') if os.path.exists(os.path.join(fd, 'captures', f'{iid}_{s}.png'))}
+            # 12/12: 재검수 폴더에서 캡처를 못 받았으면 본 루프 자료(같은 시험지 폴더)의 캡처를 씀
+            for s2 in ('Q', 'A'):
+                alt = os.path.join(os.path.dirname(HERE), '루프', '자료', folder, 'captures', f'{iid}_{s2}.png')
+                if s2 not in caps and os.path.abspath(alt) != os.path.abspath(os.path.join(fd, 'captures', f'{iid}_{s2}.png')) and os.path.exists(alt): caps[s2] = alt
             alltxt = '\n'.join(txt.values()); allhml = '\n'.join(v or '' for v in hm.values())
             hint, why_cap = [], []
             oc = odd_chars(alltxt)
