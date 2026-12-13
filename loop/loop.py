@@ -740,7 +740,7 @@ def step_human_page(S, recs):
         if it['단계'] != '사람': continue
         r = R.get(k)
         if not r: continue
-        caps = [os.path.relpath(p, HERE).replace('\\', '/') for p in r['captures'].values()]
+        caps = ['file:///' + os.path.abspath(p).replace('\\', '/') for p in r['captures'].values()]  # 12/14: 다른 폴더로 옮겨도 캡처 보이게
         if '같음' in str(it.get('이유')) or '정답 칸 수정' in str(it.get('이유')): it['같음'] = True
         items.append({'key': k, 'sname': r['sname'], 'no': r['no'], 'itemId': r['itemId'], 'why': esc(it.get('이유')),
                       'html': esc('\n\n'.join(f'[{a}] {b}' for a, b in r['html'].items())),
@@ -875,6 +875,7 @@ def step_cmp_page(S, R, keys=None, fname='수정비교.html'):
                             'url': CMS_ITEM + str(r['itemId']), 'fields': fl, '_o': (order.get(it.get('큰수정', ''), 3), r['sname'], int(re.sub(r'\D', '', str(r['no'])) or 0))})
     rows.sort(key=lambda x: x.pop('_o'))
     data = json.dumps(rows, ensure_ascii=False).replace('</', '<\\/')
+    data = re.sub(r'src=(\\?)"/item/', r'src=\1"https://items.dongahub.com/itembank/item/', data)  # 12/14: 파일로 열어도 그림 보이게
     open(os.path.join(HERE, fname), 'w', encoding='utf-8').write(CMP_PAGE.replace('__DATA__', data))
     return sum(1 for x in rows if x['big']), len(rows)
 
