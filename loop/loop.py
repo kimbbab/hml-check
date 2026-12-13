@@ -258,6 +258,13 @@ AGENTS_H = r"""# 검수 루프 HML 단계 (Codex 작업 지시)
 [결과] 결과 파일 "items"에 key로: {"verdict":"수정"|"수정 불필요"|"판단불가","hml_edits":[{"slot":"question"|"explain","kind":"eq"|"text","find":"...","to":"...","nth":0,"why":"..."}],"note":"60자 이내"}
 - 결과 파일이 있으면 이어 한다. 5문항마다 저장. 끝까지 멈추지 않고 묻지 않는다.
 """
+AGENTS_HJ = AGENTS_H + r"""
+
+## 이번 일: HML 수정안 고르기(세 번째 검수자)
+이 문항들은 두 검수자(의견A·의견B)가 HML을 고쳐야 한다는 데는 같았지만 수정안(hml_edits)이 달랐다.
+두 의견을 참고하되 HML '수식목록'·'글'을 직접 보고 맞는 수정안을 위 규칙대로 새로 적는다.
+둘 중 하나가 맞으면 그 수정안과 find·to·slot·nth를 똑같이 적는다(글자 하나도 바꾸지 않음). 둘 다 틀리면 맞는 수정안을 적는다.
+"""
 PROMPT = ('이 폴더의 {agents}를 따른다(상위 폴더의 다른 AGENTS.md는 무시). {b} 끝까지 해 줘. 묶음 파일은 {b}.json, '
           '결과 파일은 결과/{b}.{t}.json. 남은 문항이 0이 될 때까지 멈추지 말고 5문항마다 저장하면서 계속한다. 사용자에게 묻지 않는다.')
 
@@ -301,6 +308,7 @@ def make_bundles(S, recs, rnd, size):
     R = {r['key']: r for r in recs}
     if rnd == 1: todo = [k for k, v in S['items'].items() if v['단계'] == '대기' and k not in have]
     elif rnd == 'h': todo = [k for k, v in S['items'].items() if hml_target(v) and k not in have and k in R]
+    elif rnd == 'hj': todo = [k for k, v in S['items'].items() if hj_target(v) and k not in have and k in R]
     elif rnd == 'v': todo = [k for k, v in S['items'].items() if v['단계'] == '검증' and k not in have and k in R]
     elif rnd == 'c': todo = [k for k, v in S['items'].items() if c_target(v) and k not in have and k in R]
     elif rnd == 'd': todo = [k for k, v in S['items'].items() if d_target(v) and k not in have and k in R]
@@ -328,6 +336,8 @@ def make_bundles(S, recs, rnd, size):
         for k in chunk:
             r = R[k]
             if rnd == 'h': items.append(hml_item(S['items'][k], r)); continue
+            if rnd == 'hj':
+                x = hml_item(S['items'][k], r); x['의견A'] = S['items'][k]['HML'].get('A'); x['의견B'] = S['items'][k]['HML'].get('B'); items.append(x); continue
             x = {key: r[key] for key in ('key', 'no', 'itemId', 'html', 'raw', 'hml', '캡처필요', '규칙힌트')}
             x['captures'] = r['captures'] if r['캡처필요'] else {}
             x['캡처있음(필요하면)'] = r['captures']
@@ -354,7 +364,7 @@ def eng_of(k):
 def bundles(rnd):
     out = {}
     for f in glob.glob(os.path.join(WORK, f'r{rnd}_묶음_*.json')):
-        m = re.search(r'(r\w_묶음_\d+)\.json$', f)
+        m = re.search(r'(r\w+_묶음_\d+)\.json$', f)
         if m: out[m.group(1)] = [t['key'] for t in (load(f) or {}).get('items') or []]
     return out
 def rpath(b, t): return os.path.join(RES, f'{b}.{t}.json')
@@ -365,8 +375,8 @@ def remaining(b, keys, t): g = got(b, t); return sum(1 for k in keys if k not in
 def run_codex(a, rnd, accs=('A', 'B')):
     codex = a.codex or shutil.which('codex') or shutil.which('codex.cmd')
     if not codex: sys.exit('codex 명령을 찾지 못했습니다(PATH 확인).')
-    agents_name = 'AGENTS_HML.md' if rnd == 'h' else ('AGENTS_1라운드.md' if rnd == 'v' else f'AGENTS_{rnd}라운드.md')
-    AG = AGENTS_H if rnd == 'h' else (AGENTS_1 if rnd in (1, 'v') else AGENTS_2)
+    agents_name = 'AGENTS_HML.md' if rnd == 'h' else 'AGENTS_HML심판.md' if rnd == 'hj' else ('AGENTS_1라운드.md' if rnd == 'v' else f'AGENTS_{rnd}라운드.md')
+    AG = AGENTS_H if rnd == 'h' else AGENTS_HJ if rnd == 'hj' else (AGENTS_1 if rnd in (1, 'v') else AGENTS_2)
     AG = AG + rules_text()   # 형순 님(12/12): 규칙집 하나를 Codex·Claude가 같이 읽음
     open(os.path.join(WORK, agents_name), 'w', encoding='utf-8').write(AG)
     open(os.path.join(WORK, 'AGENTS.md'), 'w', encoding='utf-8').write(AG)
@@ -389,7 +399,7 @@ def run_codex(a, rnd, accs=('A', 'B')):
     hslots = {h: a.창 for h in homes}
     if rnd == 'c': homes = {}; hslots = {}   # 심판은 Claude만
     if a.claude > 0: homes['클로드'] = 'CLAUDE'; hslots['클로드'] = a.claude
-    if rnd == 'd': homes.pop('클로드', None); hslots.pop('클로드', None)   # 센 모델 심판은 Codex만
+    if rnd in ('d', 'hj'): homes.pop('클로드', None); hslots.pop('클로드', None)   # 센 모델 심판은 Codex만
     hstop = set(); jobhome = {}
     if a.claude > 0:
         claude = shutil.which('claude') or shutil.which('claude.cmd') or 'claude'
@@ -400,7 +410,7 @@ def run_codex(a, rnd, accs=('A', 'B')):
     slots = {'A': a.창, 'B': a.창}; stopped = set(); running = {}; noprog = {}
     if pool: slots[accs[0]] = sum(hslots.values())
     total = len(todo)
-    print(f'{"HML" if rnd == "h" else rnd}라운드: 묶음 {len(B)}개 × A·B = 일감 {total}개 · 모델 {a.심판모델 if rnd == "d" else a.모델} · 강도 {a.심판강도 if rnd == "d" else a.강도}')
+    print(f'{"HML" if rnd == "h" else rnd}라운드: 묶음 {len(B)}개 × A·B = 일감 {total}개 · 모델 {a.심판모델 if rnd in ("d", "hj") else a.모델} · 강도 {a.심판강도 if rnd in ("d", "hj") else a.강도}')
     def start(b, acc):
         env = dict(os.environ); home = accounts[acc]
         if pool:
@@ -423,7 +433,7 @@ def run_codex(a, rnd, accs=('A', 'B')):
                 running[(b, acc)] = (p, remaining(b, B[b], t), lf, time.time()); return
         if home: env['CODEX_HOME'] = home
         t = tagof(acc)
-        mdl, eff = (a.심판모델, a.심판강도) if rnd == 'd' else (a.모델, a.강도)
+        mdl, eff = (a.심판모델, a.심판강도) if rnd in ('d', 'hj') else (a.모델, a.강도)
         cmd = [codex, 'exec'] + X + (['-m', mdl] if mdl else []) + (['-c', f'model_reasoning_effort={eff}'] if eff and CFG else []) + ['-']
         lf = open(os.path.join(LOG, f'{b}.{t}.log'), 'a', encoding='utf-8', errors='replace')
         lf.write(f'\n===== {now()} 계정 {acc} 시작\n'); lf.flush()
@@ -858,6 +868,29 @@ def step_hml_compare(S, recs):
         n[it['HML']['st']] = n.get(it['HML']['st'], 0) + 1
     if n: logline(S, 'HML 단계: ' + ', '.join(f'{k} {v}' for k, v in n.items()))
 
+def hj_target(it):
+    """12/14: HML 수정안이 A·B 둘 다 '수정'인데 서로 다른 문항 → 세 번째 검수자"""
+    h = it.get('HML') or {}
+    if h.get('st') != '직접' or it.get('HML심판'): return False
+    a, b = hml_norm(h.get('A')), hml_norm(h.get('B'))
+    return bool(a and b and a['verdict'] == b['verdict'] == '수정' and a['sig'] != b['sig'])
+
+def step_hml_judge(S, recs):
+    """세 번째 검수자 수정안이 A나 B와 똑같고 HML 안 위치 확인되면 확정"""
+    R = {r['key']: r for r in recs}; res = collect('hj'); n = {}
+    for k, it in S['items'].items():
+        if not hj_target(it) or k not in res or 'A' not in res[k] or k not in R: continue
+        c = hml_norm(res[k]['A']); h = it['HML']
+        a, b = hml_norm(h.get('A')), hml_norm(h.get('B'))
+        it['HML심판'] = res[k]['A']
+        if c and c['verdict'] == '수정' and c['sig'] in (a['sig'], b['sig']):
+            bad = check_hml(hml_parsed(R[k]), c['edits'])
+            if not bad:
+                h['st'] = '확정'; h['edits'] = c['edits']; h['why'] = 'HML 심판이 ' + ('A' if c['sig'] == a['sig'] else 'B') + '와 같음'
+                n['확정'] = n.get('확정', 0) + 1; continue
+        n['그대로 직접'] = n.get('그대로 직접', 0) + 1
+    if n: logline(S, 'HML 심판: ' + ', '.join(f'{k} {v}' for k, v in n.items()))
+
 # ───────── 결과 ─────────
 CMS_ITEM = 'https://itemcms.dongahub.com/item/all/detail.donga?itemId='
 CMP_PAGE = r"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>수정 비교</title>
@@ -1037,6 +1070,11 @@ def cmd_돌리기(a):
     if made: logline(S, f'HML 묶음 {made}개 새로 만듦')
     if any(hml_target(v) for v in S['items'].values()) and bundles('h'): run_codex(a, 'h')
     step_hml_compare(S, recs); st_save(S)
+    if a.심판모델:
+        made = make_bundles(S, recs, 'hj', a.크기)
+        if made: logline(S, f'HML 심판 묶음 {made}개 새로 만듦')
+        if any(hj_target(v) for v in S['items'].values()) and bundles('hj'): run_codex(a, 'hj', ('A',))
+        step_hml_judge(S, recs); st_save(S)
     n = step_human_page(S, recs)
     if n: logline(S, f'사람고르기.html: {n}문항')
     step_output(S, recs); st_save(S)
