@@ -14,7 +14,7 @@ try: sys.stdout.reconfigure(encoding='utf-8')
 except Exception: pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DATA = os.path.join(HERE, '자료'); WORK = os.path.join(HERE, '작업'); RES = os.path.join(WORK, '결과'); LOG = os.path.join(WORK, 'log')
+DATA = os.path.join(HERE, '자료') if '--자료' not in sys.argv else os.path.abspath(sys.argv[sys.argv.index('--자료') + 1]); WORK = os.path.join(HERE, '작업'); RES = os.path.join(WORK, '결과'); LOG = os.path.join(WORK, 'log')
 STATE = os.path.join(HERE, '상태.json'); ANS = os.path.join(HERE, '정답셋.json')
 safe = lambda s: re.sub(r'[\\/:*"<>|?]', '_', str(s or '')).strip()
 LIMIT = re.compile(r'usage limit|rate limit|quota|limit reached|session limit|weekly limit|hit your limit|사용 한도|429', re.I)
@@ -105,6 +105,39 @@ def rule_edits(raw):
             eds.append({'field': k, 'find': RULE_PARALLEL[0], 'replace': RULE_PARALLEL[1], 'all': True, 'src': '규칙', 'why': '깨진 평행 기호 → //'})
     return eds
 
+IMG_BASE = 'https://items.dongahub.com/itembank'
+def img_srcs(htmls):
+    out = []
+    for h in htmls:
+        for u in re.findall(r'<img[^>]+src="([^"]+)"', h or ''):
+            u = html.unescape(u)
+            if u.startswith('/item/'): u = IMG_BASE + u
+            if u.startswith('http') and u not in out: out.append(u)
+    return out[:8]
+
+def img_local(fd, iid, u):
+    base = re.sub(r'[^0-9A-Za-z._-]', '_', u.split('/item/')[-1])[-90:]
+    return os.path.join(fd, 'img', f'{iid}__{base}')
+
+def cmd_그림받기(a):
+    """12/14: 대상 문항의 HTML 그림을 자료\\<시험지>\\img 로 받음(로그인 없이 열리는 그림 서버)"""
+    import urllib.request
+    recs = records(); n = ok = bad = 0
+    for r in recs:
+        fd = os.path.join(DATA, r['folder'])
+        for u in r['imgs']:
+            lp = img_local(fd, r['itemId'], u); n += 1
+            if os.path.exists(lp): ok += 1; continue
+            os.makedirs(os.path.dirname(lp), exist_ok=True)
+            for t in range(3):
+                try:
+                    b = urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': 'Mozilla/5.0'}), timeout=30).read()
+                    open(lp, 'wb').write(b); ok += 1; break
+                except Exception as e:
+                    if t == 2: bad += 1; print('못 받음', r['itemId'], u, e)
+                    time.sleep(2)
+    print(f'그림 {n}개: 있음·받음 {ok}, 못 받음 {bad} (문항 {len(recs)}개)')
+
 def records():
     recs = []
     for folder in sorted(os.listdir(DATA)) if os.path.isdir(DATA) else []:
@@ -130,6 +163,11 @@ def records():
             for s2 in ('Q', 'A'):
                 alt = os.path.join(os.path.dirname(HERE), '루프', '자료', folder, 'captures', f'{iid}_{s2}.png')
                 if s2 not in caps and os.path.abspath(alt) != os.path.abspath(os.path.join(fd, 'captures', f'{iid}_{s2}.png')) and os.path.exists(alt): caps[s2] = alt
+            # 12/14: HTML 안 그림(문제·풀이·공통 지문) — 캡처가 없거나 지문 그림이 빠진 문항용. '그림받기'로 자료\<시험지>\img 에 받아 둠
+            srcs = img_srcs(list(raw.values()) + ([pas.get(str(d.get('passageKey')), '')] if d.get('passageKey') else []))
+            for i, u in enumerate(srcs, 1):
+                lp = img_local(fd, iid, u)
+                if os.path.exists(lp): caps[f'그림{i}'] = lp
             alltxt = '\n'.join(txt.values()); allhml = '\n'.join(v or '' for v in hm.values())
             hint, why_cap = [], []
             oc = odd_chars(alltxt)
@@ -142,10 +180,11 @@ def records():
                 miss = [x for x in set(a) if a.count(x) > b.count(x)]; extra = [x for x in set(b) if b.count(x) > a.count(x)]
                 if miss or extra: hint.append(f'숫자 개수 다름(HML에만 {sorted(miss)[:8]}, HTML에만 {sorted(extra)[:8]})')
             if '[그림]' in allhml or '[그림]' in alltxt: why_cap.append('그림')
+            if any(k.startswith('그림') for k in caps) and ('Q' not in caps or d.get('passageKey')): why_cap.append('HTML 그림(캡처 없음·지문)')
             if '[표 ' in allhml: hint.append('표 있음(HML 표 칸은 | 로 구분, 글자로 대조. 칸 배치가 애매할 때만 캡처)')
             recs.append({'key': f'{sid}#{no}', 'sid': sid, 'sname': sname, 'folder': folder, 'no': no, 'itemId': iid,
                          'html': txt, 'raw': raw, 'hml': hm, 'captures': caps, '캡처필요': why_cap, '규칙힌트': hint,
-                         'rule_edits': rule_edits(raw), 'grading': d.get('grading') or {}})
+                         'rule_edits': rule_edits(raw), 'grading': d.get('grading') or {}, 'imgs': srcs})
     # 재검수(12/12): 대상문항.txt(문항ID 한 줄에 하나)가 있으면 그 문항만
     tf = os.path.join(HERE, '대상문항.txt')
     if os.path.exists(tf):
@@ -159,6 +198,7 @@ COMMON = r"""
 - 원본은 **HML**이다(`hml.문제쪽` = 문제·선지, `hml.해답쪽` = 정답·풀이). HML 수식은 한글 수식 문법으로 `[$ … $]` 안에 있다
   (over=분수, rm=정체, TIMES=×, `` = 띄어쓰기, LEFT/RIGHT, bar=윗줄, it 등). HTML 수식은 LaTeX(`$ … $`)이다. 뜻이 같으면 같은 것이다.
 - `html`은 웹에 나오는 글자(검수 대상), `raw`는 그 HTML 칸의 원문이다. 고칠 때는 raw에서 글자를 그대로 복사해 find로 쓴다.
+- captures의 `그림1`·`그림2`…는 HTML(웹)에 들어 있는 그림이다(공통 지문 그림 포함). Q/A 캡처가 없거나 지문 그림이 필요하면 이것을 연다.
 - 캡처(captures.Q/A)는 HML을 그림으로 만든 것이다. **`캡처필요`가 비어 있지 않을 때만** 연다(그림·표·HML 못 읽음). 그 밖에는 글자만으로 판단한다.
 - `규칙힌트`는 기계가 미리 찾은 의심 자리다. 맞는지 꼭 확인하되, 힌트가 없는 곳도 본다.
 
@@ -1011,7 +1051,8 @@ def cmd_상태(a):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('명령', choices=['돌리기', '상태', '표본'])
+    ap.add_argument('명령', choices=['돌리기', '상태', '표본', '그림받기'])
+    ap.add_argument('--자료', default='', help='자료 폴더를 다른 곳으로(예 ..\\루프\\자료)')
     ap.add_argument('--표본수', type=int, default=50)
     ap.add_argument('--B', default='', help='계정 B의 CODEX_HOME(예: D:\\codex_B)')
     ap.add_argument('--창', type=int, default=3, help='계정당 동시 실행 수')
@@ -1026,6 +1067,6 @@ def main():
     ap.add_argument('--심판강도', default='max')
     ap.add_argument('--codex', default='', help='codex 실행 파일(시험용)')
     a = ap.parse_args()
-    {'돌리기': cmd_돌리기, '상태': cmd_상태, '표본': cmd_표본}[a.명령](a)
+    {'돌리기': cmd_돌리기, '상태': cmd_상태, '표본': cmd_표본, '그림받기': cmd_그림받기}[a.명령](a)
 
 if __name__ == '__main__': main()
