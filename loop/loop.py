@@ -285,12 +285,60 @@ def gate(r, after, edits, hml):
         if b.count('\\left') - b.count('\\right') != a.count('\\left') - a.count('\\right'): why.append(f'{f}: left/right 짝 바뀜')
         if b.strip() and not re.sub(r'<[^>]+>|\s', '', a): why.append(f'{f}: 칸이 비게 됨')
         if a.count('\u1736') + a.count('∥') > b.count('\u1736') + b.count('∥'): why.append(f'{f}: 평행 기호 규칙(//) 어김')
+        if len(bare_tokens(a)) > len(bare_tokens(b)): why.append(f'{f}: 수식($..$) 밖 숫자·문자 생김(' + ' '.join(bare_tokens(a)[:6]) + ')')
     g = r.get('grading') or {}
     if g and str(g.get('mode', '')).lower() not in ('choice', 'choices', 'multiple') and not g.get('choices') and not str(g.get('value') or '').strip():
         why.append('주관식 OMR 정답 비어 있음')
     for e in hml or []:
         if not (e.get('eq') or e.get('text')) or not str(e.get('to', '')).strip(): why.append('HML 수정안 find/to 비어 있음')
     return why
+
+# ───────── 12/14 형순 님: 고친 글에 수식($..$) 밖 숫자·영문자가 생기면 안 됨 ─────────
+_MSEG = re.compile(r'<[^>]*>|&[a-zA-Z#0-9]+;|\$\$.*?\$\$|(?<!\\)\$.*?(?<!\\)\$', re.S)
+_BARE = re.compile(r'(?<![A-Za-z0-9.\\{])([0-9]+(?:\.[0-9]+)?|[A-Za-z])(?![A-Za-z0-9])')
+_RUN = re.compile(r'(?<![A-Za-z0-9.\\{])([0-9A-Za-z](?:[0-9A-Za-z.]|\s?[:+\-=×÷]\s?)*)(°?)(?![A-Za-z0-9])')
+def _outside(s):
+    out = []; pos = 0
+    for m in _MSEG.finditer(s or ''):
+        if m.start() > pos: out.append((pos, m.start()))
+        pos = m.end()
+    if pos < len(s or ''): out.append((pos, len(s)))
+    return out
+def bare_tokens(s):
+    """수식·태그 밖 숫자·영문자 한 글자((1)·(i) 같은 번호는 뺌)"""
+    out = []
+    for a, b in _outside(s or ''):
+        seg = s[a:b]
+        for m in _BARE.finditer(seg):
+            if re.search(r'\(\s*$', seg[:m.start()]) and re.match(r'\s*\)', seg[m.end():]): continue
+            if re.fullmatch(r'[a-z]', m.group(1)) and re.search(r'[0-9$]\s?$', s[:a + m.start()]): continue   # 160 m 같은 단위
+            out.append(m.group(1))
+    return out
+def _wrap_run(m):
+    t, deg = m.group(1), m.group(2)
+    if re.fullmatch(r'[a-z]{2,}', t): return m.group(0)               # cm 같은 단위·영어 낱말
+    if re.fullmatch(r'\(?[ivx]+\)?', t) and False: return m.group(0)
+    body = t.replace('×', '\\times ').replace('÷', '\\div ')
+    if re.fullmatch(r'[A-Z]+', t): body = '\\rm ' + t                  # 점·선분 이름
+    return '$' + body + ('^{\\circ}' if deg else '') + '$'
+def fix_math_edit(before_field, e):
+    """원래 칸에 없던 수식 밖 숫자·영문자가 고친 글에 생기면 $..$로 감쌈(수식 밖 위치의 수정만)"""
+    i = (before_field or '').find(e.get('find') or '\0')
+    if i < 0: return e
+    t = re.sub(r'<[^>]*>', lambda m: ' ' * len(m.group(0)), before_field[:i])
+    if len(re.findall(r'(?<!\\)\$', t)) % 2: return e                  # 수식 안에서 시작하는 수정은 건드리지 않음
+    rep = e['replace']
+    if len(bare_tokens(rep)) <= len(bare_tokens(e['find'])): return e
+    out = []; pos = 0
+    for a, b in _outside(rep):
+        seg = rep[a:b]
+        def w(m, seg=seg, a=a):
+            if re.search(r'\(\s*$', seg[:m.start()]) and re.match(r'\s*\)', seg[m.end():]): return m.group(0)
+            if re.fullmatch(r'[a-z]', m.group(1)) and re.search(r'[0-9$]\s?$', rep[:a + m.start()]): return m.group(0)
+            return _wrap_run(m)
+        out.append(rep[pos:a]); out.append(_RUN.sub(w, seg)); pos = b
+    out.append(rep[pos:])
+    return dict(e, replace=''.join(out), mathfix=True)
 
 # 12/14 형순 님: 예전(11월)에 사람이 승인해 넣은 HTML 수정을 되돌리지 않음 → 되돌리는 수정은 반영 안 함(HML을 HTML에 맞출 것)
 _OLD = None
@@ -1013,7 +1061,9 @@ def step_output(S, recs):
         hst = (it.get('HML') or {}).get('st')
         if it['단계'] != '확정' or k not in R: continue
         if it.get('결과') != '수정' and not (it.get('결과') == 'HML 확인' and hst == '확정'): continue
-        r = R[k]; after, bad = apply(r['raw'], it.get('edits') or [])
+        r = R[k]
+        if it.get('edits'): it['edits'] = [fix_math_edit(r['raw'].get(e.get('field'), '') if isinstance(r['raw'].get(e.get('field')), str) else '', e) for e in it['edits']]
+        after, bad = apply(r['raw'], it.get('edits') or [])
         hm = [dict({e['kind']: e['find']}, slot=e['slot'], to=e['to'], nth=e['nth'], why=e['why']) for e in ((it.get('HML') or {}).get('edits') or [])] if (it.get('HML') or {}).get('st') == '확정' else []
         gw = gate(r, after, it.get('edits') or [], hm)
         # 12/12 검토 반영: 원본 오류인데 HML 수정이 확정(또는 불필요)이 아니면 HTML만 먼저 넣지 않음
