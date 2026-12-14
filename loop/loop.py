@@ -968,7 +968,7 @@ def step_hml_judge(S, recs):
 # ───────── 결과 ─────────
 CMS_ITEM = 'https://itemcms.dongahub.com/item/all/detail.donga?itemId='
 CMP_PAGE = r"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>수정 비교</title>
-<script>window.MathJax={tex:{inlineMath:[['$','$']]},svg:{fontCache:'global'}};</script>
+<script>window.MathJax={tex:{inlineMath:[['$','$']],macros:{overgroup:['\\overset{\\frown}{#1}',1],wideparen:['\\overset{\\frown}{#1}',1],bm:['\\boldsymbol{#1}',1]}},svg:{fontCache:'global'}};</script>
 <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
 <style>body{font-family:'Malgun Gothic',sans-serif;margin:0;background:#f4f4f4}
 header{position:sticky;top:0;background:#fff;border-bottom:1px solid #ccc;padding:8px 14px;z-index:9}
@@ -984,14 +984,14 @@ header button{margin-right:6px}.it{background:#fff;margin:12px;padding:10px 14px
 <div id="L"></div>
 <script>const D=__DATA__;
 const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-function mk(h,list,cls){for(const t of list){if(t&&h.split(t).length==2)h=h.replace(t,'<mark class="'+cls+'">'+t+'</mark>')}return h}
+function mk(h,list,cls){const dl=x=>{let c=0;for(let i=0;i<x.length;i++)if(x[i]=='$'&&x[i-1]!='\\')c++;return c};for(const t of list){if(!t||h.split(t).length!=2)continue;let s=h.indexOf(t),e=s+t.length;if(dl(h.slice(0,s))%2){const k=h.lastIndexOf('$',s-1);if(k>=0)s=k}if(dl(h.slice(0,e))%2){const k=h.indexOf('$',e);if(k>=0)e=k+1}const seg=h.slice(s,e);if(/<(?![^<>]*>)|^[^<]*>/.test(seg))continue;h=h.slice(0,s)+'<mark class="'+cls+'">'+seg+'</mark>'+h.slice(e)}return h}
 function draw(mode){const L=document.getElementById('L');L.innerHTML='';let n=0;
 for(const it of D){if(mode=='big'&&!it.big)continue;n++;
 const tg=it.big?'<span class="tag t'+it.big.slice(0,2)+'">'+it.big+'</span>':'<span class="tag t작은">작은 수정</span>';
 let h='<div class="it"><div class="hd">'+tg+'<a href="'+it.url+'" target="_blank">'+esc(it.sname)+' '+esc(it.no)+'번 ('+it.itemId+')</a> <small>'+esc(it.note||'')+'</small></div>'
 +(it.why?'<div class="why">AI 이유: '+esc(it.why)+'</div>':'');
 for(const f of it.fields){h+='<div class="f"><div class="fn">'+esc(f.name)+'</div><div class="row"><div class="col"><h4>수정 전</h4>'+mk(f.before,f.finds,'b')+'</div><div class="col"><h4>수정 후</h4>'+mk(f.after,f.reps,'a')+'</div></div>'
-+'<div class="ed">'+f.eds.map(e=>esc(e.find)+'  →  '+esc(e.replace)).join('\n')+'</div></div>'}
++'<div class="ed mathjax_ignore tex2jax_ignore">'+f.eds.map(e=>esc(e.find)+'  →  '+esc(e.replace)).join('\n')+'</div></div>'}
 const v=(J[it.itemId]||{}).v||'';
 h+='<div class="jd">이 수정이 맞나요? <button class="'+(v=='ok'?'on':'')+'" onclick="j(\''+it.itemId+'\',\'ok\')">✓ 맞음</button><button class="'+(v=='bad'?'on':'')+'" onclick="j(\''+it.itemId+'\',\'bad\')">✗ 틀림(되돌림)</button>'
 +'<input size="40" placeholder="메모" value="'+esc((J[it.itemId]||{}).memo||'')+'" onchange="m(\''+it.itemId+'\',this.value)"></div>';
