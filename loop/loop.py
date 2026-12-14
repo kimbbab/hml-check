@@ -977,31 +977,32 @@ header button{margin-right:6px}.it{background:#fff;margin:12px;padding:10px 14px
 .t정답{background:#d33}.t문제{background:#e67e00}.t풀이{background:#2a7ae2}.t작은{background:#999}
 .f{margin:8px 0}.fn{font-size:12px;color:#666}.row{display:flex;gap:10px}.col{flex:1;border:1px solid #ddd;padding:6px;overflow:auto;max-height:600px}
 .col h4{margin:0 0 4px;font-size:12px;color:#888}mark.b{background:#fdd}mark.a{background:#cfc}.ed{font-size:12px;color:#444;background:#fafafa;padding:4px;margin-top:4px;white-space:pre-wrap}
-.hide{display:none}.jd{margin-top:8px}.jd button{margin-right:6px}.jd .on{outline:3px solid #333}.why{font-size:12px;color:#a40;margin:4px 0}</style></head><body>
+.hide{display:none}.jd{margin-top:8px}.jd button{margin-right:6px}.jd .on{outline:3px solid #333}.why{font-size:12px;color:#a40;margin:4px 0}.jd button[data-v=ok].on{background:#2e9d4a;color:#fff}.jd button[data-v=bad].on{background:#e08a00;color:#fff}.jd button[data-v=drop].on{background:#c0392b;color:#fff}.jd button{font-size:14px;padding:3px 10px;margin-right:4px}</style></head><body>
 <header><b>수정 비교</b> (왼쪽 수정 전 · 오른쪽 수정 후, 제목 누르면 CMS 문항) &nbsp;
 <button onclick="f('big')">큰 수정만</button><button onclick="f('all')">전체</button><span id="n"></span>
-&nbsp; <b id="cnt"></b> <button onclick="save()" style="background:#2a7ae2;color:#fff">판정 저장(다운로드)</button></header>
+&nbsp; <b id="cnt"></b> <button onclick="save()" style="background:#2a7ae2;color:#fff">판정 저장(다운로드)</button> <small>처음엔 모두 '맞음'. 틀린 것만 되돌림·폐기로 바꾸세요.</small></header>
 <div id="L"></div>
 <script>const D=__DATA__;
 const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 function mk(h,list,cls){const dl=x=>{let c=0;for(let i=0;i<x.length;i++)if(x[i]=='$'&&x[i-1]!='\\')c++;return c};for(const t of list){if(!t||h.split(t).length!=2)continue;let s=h.indexOf(t),e=s+t.length;if(dl(h.slice(0,s))%2){const k=h.lastIndexOf('$',s-1);if(k>=0)s=k}if(dl(h.slice(0,e))%2){const k=h.indexOf('$',e);if(k>=0)e=k+1}const seg=h.slice(s,e);if(/<(?![^<>]*>)|^[^<]*>/.test(seg))continue;h=h.slice(0,s)+'<mark class="'+cls+'">'+seg+'</mark>'+h.slice(e)}return h}
-function draw(mode){const L=document.getElementById('L');L.innerHTML='';let n=0;
+function draw(mode){const L=document.getElementById('L');const out=[];let n=0;
 for(const it of D){if(mode=='big'&&!it.big)continue;n++;
 const tg=it.big?'<span class="tag t'+it.big.slice(0,2)+'">'+it.big+'</span>':'<span class="tag t작은">작은 수정</span>';
 let h='<div class="it"><div class="hd">'+tg+'<a href="'+it.url+'" target="_blank">'+esc(it.sname)+' '+esc(it.no)+'번 ('+it.itemId+')</a> <small>'+esc(it.note||'')+'</small></div>'
 +(it.why?'<div class="why">AI 이유: '+esc(it.why)+'</div>':'');
 for(const f of it.fields){h+='<div class="f"><div class="fn">'+esc(f.name)+'</div><div class="row"><div class="col"><h4>수정 전</h4>'+mk(f.before,f.finds,'b')+'</div><div class="col"><h4>수정 후</h4>'+mk(f.after,f.reps,'a')+'</div></div>'
 +'<div class="ed mathjax_ignore tex2jax_ignore">'+f.eds.map(e=>esc(e.find)+'  →  '+esc(e.replace)).join('\n')+'</div></div>'}
-const v=(J[it.itemId]||{}).v||'';
-h+='<div class="jd">이 수정이 맞나요? <button class="'+(v=='ok'?'on':'')+'" onclick="j(\''+it.itemId+'\',\'ok\')">✓ 맞음</button><button class="'+(v=='bad'?'on':'')+'" onclick="j(\''+it.itemId+'\',\'bad\')">✗ 틀림(되돌림)</button>'
+const v=vv(it.itemId);const B=(k,t)=>'<button data-v="'+k+'" class="'+(v==k?'on':'')+'" onclick="j(\''+it.itemId+'\',\''+k+'\')">'+t+'</button>';
+h+='<div class="jd" data-id="'+it.itemId+'">'+B('ok','✓ 맞음')+B('bad','↩ 되돌림')+B('drop','🗑 폐기')
 +'<input size="40" placeholder="메모" value="'+esc((J[it.itemId]||{}).memo||'')+'" onchange="m(\''+it.itemId+'\',this.value)"></div>';
-L.innerHTML+=h+'</div>'}
+out.push(h+'</div>')}L.innerHTML=out.join('');
 document.getElementById('n').textContent=n+'문항';if(window.MathJax&&MathJax.typesetPromise)MathJax.typesetPromise()}
 const KEY='bigCheck_'+location.pathname;let J=JSON.parse(localStorage.getItem(KEY)||'{}');let MODE='big';
-function cnt(){const a=Object.values(J);document.getElementById('cnt').textContent='맞음 '+a.filter(x=>x.v=='ok').length+' · 틀림 '+a.filter(x=>x.v=='bad').length}
-function j(id,v){J[id]=Object.assign(J[id]||{},{v});localStorage.setItem(KEY,JSON.stringify(J));draw(MODE);cnt()}
+const DEF=Object.fromEntries(D.map(x=>[x.itemId,x.def||'ok']));function vv(id){return (J[id]||{}).v||DEF[id]}
+function cnt(){const a=D.map(x=>vv(x.itemId));document.getElementById('cnt').textContent='맞음 '+a.filter(x=>x=='ok').length+' · 되돌림 '+a.filter(x=>x=='bad').length+' · 폐기 '+a.filter(x=>x=='drop').length}
+function j(id,v){J[id]=Object.assign(J[id]||{},{v});localStorage.setItem(KEY,JSON.stringify(J));document.querySelectorAll('.jd[data-id="'+id+'"] button').forEach(b=>b.classList.toggle('on',b.dataset.v==v));cnt()}
 function m(id,t){J[id]=Object.assign(J[id]||{},{memo:t});localStorage.setItem(KEY,JSON.stringify(J))}
-function save(){const b=new Blob([JSON.stringify({kind:'bigCheck',at:new Date().toISOString(),page:location.pathname.split('/').pop(),d:J},null,1)],{type:'application/json'});
+function save(){const b=new Blob([JSON.stringify({kind:'bigCheck',at:new Date().toISOString(),page:location.pathname.split('/').pop(),d:Object.fromEntries(D.map(x=>[x.itemId,Object.assign({v:DEF[x.itemId]},J[x.itemId]||{})]))},null,1)],{type:'application/json'});
 const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='큰수정확인_'+new Date().toISOString().slice(0,16).replace(/[:T]/g,'')+'.json';a.click()}
 function f(m){MODE=m;draw(m)}MODE=D.some(x=>x.big)?'big':'all';draw(MODE);cnt();</script></body></html>"""
 
@@ -1035,7 +1036,7 @@ def step_big_in(S, recs):
         if j.get('kind') != 'bigCheck': continue
         for iid, v in (j.get('d') or {}).items():
             k = byid.get(str(iid)); it = S['items'].get(k) if k else None
-            if not it or v.get('v') not in ('ok', 'bad'): continue
+            if not it or v.get('v') not in ('ok', 'bad', 'drop'): continue
             if it.get('큰확인') != v['v']: n[v['v']] = n.get(v['v'], 0) + 1
             it['큰확인'] = v['v']; it['큰확인메모'] = v.get('memo', '')
     if n: logline(S, '큰 수정 판정 읽음: ' + ', '.join(f'{k} {v}' for k, v in n.items()))
@@ -1071,6 +1072,7 @@ def step_output(S, recs):
         # 12/12 형순 님: 큰 수정은 형순 님이 수정비교.html에서 ✓ 한 것만 반영
         wait_big = bool(it.get('큰수정')) and it.get('큰확인') != 'ok'
         if it.get('큰확인') == 'bad': gw = gw + ['형순 님 판정: 틀림']
+        if it.get('큰확인') == 'drop': gw = gw + ['형순 님 판정: 폐기(문항 미사용 대상, 수정 안 넣음)']
         rv = reverts(r['itemId'], it.get('edits') or [])
         if rv: gw = gw + [f'예전(11월) 사람 승인 HTML 수정을 되돌림({", ".join(sorted(set(rv)))}) → HTML 그대로 두고 HML을 HTML에 맞출 것']
         out.append({'gate': gw,'itemId': r['itemId'], 'sid': r['sid'], 'sname': r['sname'], 'no': r['no'], 'state': ('AI 확인 필요' if bad else ('검사 걸림' if gw else ('승인 대기' if wait_big else '준비'))),
