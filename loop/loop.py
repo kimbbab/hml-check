@@ -292,6 +292,32 @@ def gate(r, after, edits, hml):
         if not (e.get('eq') or e.get('text')) or not str(e.get('to', '')).strip(): why.append('HML 수정안 find/to 비어 있음')
     return why
 
+# 12/14 형순 님: 예전(11월)에 사람이 승인해 넣은 HTML 수정을 되돌리지 않음 → 되돌리는 수정은 반영 안 함(HML을 HTML에 맞출 것)
+_OLD = None
+def old_edits():
+    global _OLD
+    if _OLD is not None: return _OLD
+    _OLD = {}; N = lambda t: re.sub(r'\s+', '', t or '')
+    base = os.path.dirname(HERE)
+    for f in glob.glob(os.path.join(base, '수정본*.json')) + glob.glob(os.path.join(base, '다시일괄*.json')):
+        if '루프' in os.path.basename(f): continue
+        d = load(f) or {}
+        if isinstance(d, dict) and str(d.get('made', '')).startswith('loop'): continue
+        for it in (d if isinstance(d, list) else d.get('items') or []):
+            if not isinstance(it, dict): continue
+            iid = str(it.get('itemId') or '')
+            for e in it.get('edits') or []:
+                if iid and isinstance(e, dict) and e.get('find') and e.get('replace') is not None and N(e['find']) != N(e['replace']):
+                    _OLD.setdefault(iid, set()).add((N(e['find']), N(e['replace'])))
+    return _OLD
+def reverts(iid, edits):
+    N = lambda t: re.sub(r'\s+', '', t or ''); out = []
+    for e in edits or []:
+        f, r = N(e.get('find')), N(e.get('replace'))
+        for of, orr in old_edits().get(str(iid), ()):
+            if len(orr) >= 2 and orr in f and of in r and of not in f: out.append(e.get('field', '')); break
+    return out
+
 # ───────── 상태 ─────────
 def st_load(): return load(STATE, {'items': {}, 'log': []})
 def st_save(S): save(STATE, S)
@@ -995,6 +1021,8 @@ def step_output(S, recs):
         # 12/12 형순 님: 큰 수정은 형순 님이 수정비교.html에서 ✓ 한 것만 반영
         wait_big = bool(it.get('큰수정')) and it.get('큰확인') != 'ok'
         if it.get('큰확인') == 'bad': gw = gw + ['형순 님 판정: 틀림']
+        rv = reverts(r['itemId'], it.get('edits') or [])
+        if rv: gw = gw + [f'예전(11월) 사람 승인 HTML 수정을 되돌림({", ".join(sorted(set(rv)))}) → HTML 그대로 두고 HML을 HTML에 맞출 것']
         out.append({'gate': gw,'itemId': r['itemId'], 'sid': r['sid'], 'sname': r['sname'], 'no': r['no'], 'state': ('AI 확인 필요' if bad else ('검사 걸림' if gw else ('승인 대기' if wait_big else '준비'))),
                     'edits': [dict(e, src=e.get('src', 'AI')) for e in it.get('edits') or []], 'before': r['raw'], 'after': after, 'bad': bad,
                     'issues': [], 'hml': [], 'orig': False, 'note': (it.get('큰수정') + ' · ' if it.get('큰수정') else '') + it.get('누가', ''),
