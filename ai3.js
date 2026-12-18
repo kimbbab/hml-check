@@ -1,5 +1,5 @@
-/* HML AI 눈검수 2026-12-18 11:10 */
-window.__hmlAi3Build='2026-12-18 11:10';
+/* HML AI 눈검수 2026-12-18 11:25 */
+window.__hmlAi3Build='2026-12-18 11:25';
 // AI 눈검수(ver3): 바로 검사(ver2) 옆 칸에 'AI 눈검수' 칸을 붙임.
 // 버튼을 누르면 이 문항의 HML 캡처(문제·해답)와 HTML 내용을 AI(기본 Claude Haiku 5.5)에 보내 비교하고, 원하면 문제풀이·메타정보도 판단함.
 // API 키와 캡처 이미지는 확장(배경)에서만 다룸: 이 페이지 코드는 키를 볼 수 없음. CMS에 쓰는 것은 수정안 [붙여넣기]·[반영]을 누를 때뿐.
@@ -829,6 +829,19 @@ window.__hmlAi3Build='2026-12-18 11:10';
     $('[data-swcsv]').onclick=swapCsv;
     $('[data-swclr]').onclick=()=>{ if(confirm('그림 바꾸기 기록을 지울까요? (CMS 내용은 그대로)')){ SWL.set({}); swapBar(); } };
     swapList(); }
+
+  // ---------- HML 캡처는 최신 버전으로 ----------
+  // 바로 검사 칸의 캡처 주소는 버전 1 고정. HML을 다시 저장한 문항은 버전 번호가 바뀌므로, 문항 상세 화면에서 최신 번호를 읽어 바꿔 끼움
+  A.capN=A.capN||{};
+  async function capLatest(id){ if(A.capN[id]) return A.capN[id];
+    const re=new RegExp('/'+id+'/(\\d+)/image/'+id+'_[QA]\\.png','g'), pick=t=>{ let m, best=0; while((m=re.exec(t))) best=Math.max(best,+m[1]); return best; };
+    const mine=panelEl(); let html=''; if(isDetail()) [...document.querySelectorAll('img')].forEach(i=>{ if(!(mine&&mine.contains(i))) html+=' '+(i.getAttribute('src')||''); });
+    let n=pick(html); if(!n){ try{ const r=await fetch('/item/all/detail.donga'+Q+'itemId='+id,{credentials:'include'}); n=pick((await r.text()).replace(/\\\//g,'/')); }catch(e){} }
+    if(n) A.capN[id]=n; return n; }
+  let capBusy=false;
+  setInterval(async()=>{ const p=panelEl(), id=itemIdOf(); if(!p||!id||capBusy) return;
+    const imgs=[...p.querySelectorAll('img')].filter(i=>(i.getAttribute('src')||'').includes('/'+id+'/1/image/')&&!i.dataset.capv); if(!imgs.length) return;
+    capBusy=true; try{ const n=await capLatest(id); imgs.forEach(i=>{ i.dataset.capv=String(n||1); if(n&&n!==1){ i.src=i.getAttribute('src').replace('/'+id+'/1/image/','/'+id+'/'+n+'/image/'); i.title='최신 캡처(버전 '+n+')'; } }); }finally{ capBusy=false; } },1200);
 
   // ---------- 칸 그리기 ----------
   const opt=()=>({model:LS('hmlAi3Model')||'claude-haiku-5-5',solve:LS('hmlAi3Solve')!=='0',meta:LS('hmlAi3Meta')!=='0',auto:LS('hmlAi3Auto')==='1'});

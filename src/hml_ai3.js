@@ -828,6 +828,19 @@
     $('[data-swclr]').onclick=()=>{ if(confirm('그림 바꾸기 기록을 지울까요? (CMS 내용은 그대로)')){ SWL.set({}); swapBar(); } };
     swapList(); }
 
+  // ---------- HML 캡처는 최신 버전으로 ----------
+  // 바로 검사 칸의 캡처 주소는 버전 1 고정. HML을 다시 저장한 문항은 버전 번호가 바뀌므로, 문항 상세 화면에서 최신 번호를 읽어 바꿔 끼움
+  A.capN=A.capN||{};
+  async function capLatest(id){ if(A.capN[id]) return A.capN[id];
+    const re=new RegExp('/'+id+'/(\\d+)/image/'+id+'_[QA]\\.png','g'), pick=t=>{ let m, best=0; while((m=re.exec(t))) best=Math.max(best,+m[1]); return best; };
+    const mine=panelEl(); let html=''; if(isDetail()) [...document.querySelectorAll('img')].forEach(i=>{ if(!(mine&&mine.contains(i))) html+=' '+(i.getAttribute('src')||''); });
+    let n=pick(html); if(!n){ try{ const r=await fetch('/item/all/detail.donga'+Q+'itemId='+id,{credentials:'include'}); n=pick((await r.text()).replace(/\\\//g,'/')); }catch(e){} }
+    if(n) A.capN[id]=n; return n; }
+  let capBusy=false;
+  setInterval(async()=>{ const p=panelEl(), id=itemIdOf(); if(!p||!id||capBusy) return;
+    const imgs=[...p.querySelectorAll('img')].filter(i=>(i.getAttribute('src')||'').includes('/'+id+'/1/image/')&&!i.dataset.capv); if(!imgs.length) return;
+    capBusy=true; try{ const n=await capLatest(id); imgs.forEach(i=>{ i.dataset.capv=String(n||1); if(n&&n!==1){ i.src=i.getAttribute('src').replace('/'+id+'/1/image/','/'+id+'/'+n+'/image/'); i.title='최신 캡처(버전 '+n+')'; } }); }finally{ capBusy=false; } },1200);
+
   // ---------- 칸 그리기 ----------
   const opt=()=>({model:LS('hmlAi3Model')||'claude-haiku-5-5',solve:LS('hmlAi3Solve')!=='0',meta:LS('hmlAi3Meta')!=='0',auto:LS('hmlAi3Auto')==='1'});
   function box(){ const p=panelEl(); if(!p) return null; let b=p.querySelector('[data-ai3]'); if(b) return b;
