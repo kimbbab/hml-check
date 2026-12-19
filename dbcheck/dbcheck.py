@@ -589,9 +589,11 @@ def recheck_sum(a, R, byid, SET):
         p1 = {place(z) for z in x.get('지적') or [] if isinstance(z, dict) and not is_noise(z, i, SET)}
         real2 = [z for z in y.get('지적') or [] if isinstance(z, dict) and not is_noise(z, i, SET)]
         p2 = {place(z) for z in real2}
-        if y.get('판정') == '고칠것' and real2: c = '확정(재검도 지적)' if p1 & p2 else '고칠것(지적 곳 바뀜)'
+        was = x.get('판정') == '고칠것' and bool(p1)
+        if y.get('판정') == '고칠것' and real2:
+            c = ('확정(재검도 지적)' if p1 & p2 else '고칠것(지적 곳 바뀜)') if was else '새로 잡음(1차 깨끗)'
         elif y.get('판정') == '판단불가': c = '재검 판단불가'
-        else: c = '뒤집힘(재검은 깨끗)'
+        else: c = '뒤집힘(재검은 깨끗)' if was else '깨끗 확인'
         C[c] += 1
         e = byid.get(i, {})
         ws.append([c, '세트' if i in SET else '', int(i), fmt(x), fmt(y), str(y.get('내답', ''))[:150], str(e.get('정답칸', ''))[:150], str(e.get('채점정답', ''))[:150], CMS + i, ''])
