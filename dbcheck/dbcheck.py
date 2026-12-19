@@ -158,7 +158,7 @@ def cmd_prep(a):
         buf = io.BytesIO(); of.decrypt(buf); raw = buf.getvalue()
     opx = need('openpyxl', 'openpyxl')
     ws = opx.load_workbook(io.BytesIO(raw), read_only=True).worksheets[0]
-    hdr, items = None, []
+    hdr, items, SET = None, [], {}
     for r in ws.iter_rows(values_only=True):
         if hdr is None:
             if r and 'item_id' in [str(x).strip() for x in r]: hdr = [str(x).strip() for x in r]
@@ -169,6 +169,8 @@ def cmd_prep(a):
             try: return json.loads(s) if s and str(s).strip()[:1] in '{[' else d
             except Exception: return d
         q = pj(R.get('question_data'), {}) or {}
+        if q.get('passageKey'): SET[str(R['item_id'])] = q['passageKey']
+        if a.세트만: continue
         c = q.get('content', {}) or {}
         assets = q.get('assets') or []
         qh = c.get('questionHtml') or ''
@@ -191,6 +193,9 @@ def cmd_prep(a):
         }
         it['규칙'] = rule_check(it)
         items.append(it)
+    W(os.path.join(a.작업, '세트.json'), SET)
+    print(f'세트 문항(공통 발문 따로) {len(SET)}개 → 세트.json')
+    if a.세트만: return
     print(f'문항 {len(items)}개 읽음')
     W(os.path.join(a.작업, '문항.json'), items)
     # 묶음
@@ -213,6 +218,7 @@ def cmd_prep(a):
             e['채점정답'] = ('사람 채점(MANUAL)' if (it['_ans'] or {}).get('rule_type') == 'MANUAL' else
                          ' ; '.join(f'{k + 1}) ' + ' 또는 '.join(g) for k, g in enumerate(L)))
             e['OMR'] = omr_short(it['_omr'])
+            if it['id'] in SET: e['세트문항'] = '예 — 공통 발문(지문)은 이 자료에 없음. 발문이 없거나 "위 문제"를 가리켜도 지적하지 말 것'
             e['해설'] = it['해설']
             if it['채점기준']: e['채점기준'] = it['채점기준']
             if it['모범답안']: e['모범답안'] = it['모범답안']
@@ -242,11 +248,12 @@ AGENTS = r'''# 문항 원문 검수 (개발팀 DB 원문)
    - 채점정답은 학생 입력과 비교하는 값이다. 값이 정답과 다르거나, 빠졌거나, 다른 칸 순서로 들어가 있으면 '채점 오류'.
    - OMR 칸 수·앞뒤 글(단위 등)·보기가 정답과 안 맞으면 '채점 오류'. 단위가 OMR 뒤 글에 있으면 정답 값에는 단위가 없어도 된다.
    - 채점정답이 "정답"이라는 글자뿐이면 '채점 오류'로 적되 설명에 "정답 값 없음"이라 쓴다.
-3. **문제·해설 오류**: 조건 모순, 답이 여러 개/없음, 해설 계산 실수, 해설 결론과 정답칸 불일치, 보기 번호 잘못, 깨진 글자·명령어(예: `ITa`, `\it` 찌꺼기, `᜶`), 수식 오타.
+3. **문제·해설 오류**: 조건 모순, 답이 여러 개/없음, 해설 계산 실수, 해설 결론과 정답칸 불일치, 보기 번호 잘못, 깨진 글자·명령어(예: `ITa`, `᜶`), 수식 오타.
 4. `문제HTML안보기`가 있으면 DB에 보기가 두 벌(`보기`=choices, `문제HTML안보기`=문제 HTML 안에 들어 있는 보기)인데 서로 다른 것이다. 어느 쪽이 맞는지(정답·해설과 맞는 쪽) 판단해 `구분: 보기 불일치`, `곳: 보기`로 적고 `지금`에 두 글, `고칠안`에 맞는 글을 쓴다. 공백·글꼴만 다르면 무시.
 5. `기계검사` 줄이 있으면 사람이 아닌 프로그램이 의심한 것이다. 진짜 문제인지 판단해서 맞으면 지적에 넣고, 아니면 무시한다.
 
 ## 지적하지 않는 것
+`세트문항` 표시가 있는 문항의 발문 없음·"위 문제/위 그림" 참조(공통 발문은 따로 있음). 수식 안 `{\it x}`·`{{\it a}}` 같은 기울임 명령(화면에 똑같이 보임).
 띄어쓰기·공백, 글꼴(정체/기울임), `\left`·`\right`, 표기 관습(22.7××× 등), 문장 다듬기 제안, 문제 난이도, ` | ` 표 칸 구분, `[그림 img-1]` 자리 표시, 채점기준의 배점 비율.
 같은 답을 다른 꼴로 쓴 것(1/2와 \frac{1}{2}, x\ge3과 3\le x)은 맞다.
 
@@ -420,9 +427,11 @@ def cmd_sum(a):
 
 # ---------- 교차(Gemini, agy -p) ----------
 GEM = """너는 중학 수학 문항 검수자다. 아래 파일의 문항들(JSON 배열)을 하나씩 검수한다.
-각 문항: 해설 보기 전에 직접 풀고, 내 답과 정답칸·채점정답(자동 채점 값)·OMR(학생 입력 칸)이 맞는지, 문제·보기·해설에 수학 오류·깨진 글자·명령어 찌꺼기(ITa, \\it 등)가 있는지 본다.
+각 문항: 해설 보기 전에 직접 풀고, 내 답과 정답칸·채점정답(자동 채점 값)·OMR(학생 입력 칸)이 맞는지, 문제·보기·해설에 수학 오류·깨진 글자·명령어 찌꺼기(ITa 등)가 있는지 본다.
 '문제HTML안보기'가 있으면 DB에 보기가 두 벌인데 서로 다른 것이다(어느 쪽이 맞는지 판단).
 지적하지 않는 것: 띄어쓰기·공백, 글꼴, \\left·\\right, 표기 관습, 문장 다듬기, ' | ' 표 칸 구분, [그림 ..] 자리 표시, 채점기준 배점. 같은 답의 다른 꼴(1/2와 \\frac{1}{2}, x\\ge3과 3\\le x)은 맞다.
+'세트문항'이 있는 문항은 공통 발문이 따로 있어 이 자료에 없다: 발문이 없거나 '위 문제'를 가리켜도 지적하지 말 것.
+수식 안 {\\it x}, {{\\it a}} 같은 기울임 명령은 화면에 똑같이 보이므로 지적하지 말 것.
 그림이 없어 풀 수 없으면 판정 '판단불가'. 그림 파일을 인터넷에서 받으려 하지 말 것.
 설명 없이 JSON 배열 하나만 출력(문항 순서 그대로, 빠짐없이). JSON 문자열 안의 LaTeX 역슬래시는 반드시 \\\\ 두 개로 쓴다:
 [{"id":"...","내답":"...","판정":"깨끗|고칠것|판단불가","지적":[{"구분":"정답 오류|채점 오류|문제 오류|해설 오류|오타·깨짐|보기 불일치","곳":"문제|보기|정답칸|채점정답|OMR|해설|채점기준","지금":"...","고칠안":"...","근거":"짧게"}]}]
@@ -443,6 +452,13 @@ def astra_results(a):
             for x in J(os.path.join(rd, f), []) or []:
                 if isinstance(x, dict) and x.get('id') and x.get('판정'): R[str(x['id'])] = x
     return R
+
+
+def cmd_cross_sum(a):
+    R = astra_results(a); byid = {}
+    for f in sorted(os.listdir(os.path.join(a.작업, '묶음'))):
+        for e in J(os.path.join(a.작업, '묶음', f), []) or []: byid[str(e['id'])] = e
+    cross_sum(a, R, J(os.path.join(a.작업, '교차', '제미나이_결과.json'), {}) or {}, byid)
 
 
 def cmd_cross(a):
@@ -502,27 +518,38 @@ def cmd_cross(a):
 def cross_sum(a, R, G, byid):
     opx = need('openpyxl', 'openpyxl')
     wb = opx.Workbook(); ws = wb.active; ws.title = '교차'
-    ws.append(['결론', '문항ID', 'Astra 판정', 'Gemini 판정', '같은 곳', 'Astra 지적', 'Gemini 지적', 'Astra 답', 'Gemini 답', '정답칸', 'CMS', '확인(사람)'])
+    ws.append(['결론', '세트', '문항ID', 'Astra 판정', 'Gemini 판정', '같은 곳', 'Astra 지적', 'Gemini 지적', 'Astra 답', 'Gemini 답', '정답칸', 'CMS', '확인(사람)'])
     from collections import Counter
+    SET = J(os.path.join(a.작업, '세트.json'), {}) or {}
+    def noise(z, i):
+        t = ' '.join(str(z.get(k, '')) for k in ('지금', '고칠안', '근거'))
+        if z.get('구분') == '오타·깨짐' and re.search(r'\\it\b|기울임|이탤릭', t) and not re.search(r'ITa|깨진|᜶', t): return True
+        if i in SET and z.get('구분') == '문제 오류' and re.search(r'발문|묻는|위 문제|앞 문제|위 그림|질문', t): return True
+        return False
     C = Counter()
     fmt = lambda x: '\n'.join(f"[{z.get('구분', '')}·{z.get('곳', '')}] {str(z.get('지금', ''))[:150]} → {str(z.get('고칠안', ''))[:150]} ({str(z.get('근거', ''))[:200]})" for z in (x.get('지적') or []) if isinstance(z, dict))
     for i, g in G.items():
         x = R.get(i)
         if not x: continue
         pa = {place(z) for z in x.get('지적') or [] if isinstance(z, dict)}
-        pg = {place(z) for z in g.get('지적') or [] if isinstance(z, dict)}
+        zs = [z for z in g.get('지적') or [] if isinstance(z, dict)]
+        real = [z for z in zs if not noise(z, i)]
+        pg = {place(z) for z in real}
         if x['판정'] == '고칠것':
             if g.get('판정') == '고칠것' and pa & pg: c = '확정(둘 다 지적)'
+            elif g.get('판정') == '고칠것' and not real: c = '사람 확인(Gemini는 \\it·세트 발문만)'
             elif g.get('판정') == '깨끗': c = '사람 확인(Gemini는 깨끗)'
             elif g.get('판정') == '판단불가': c = '사람 확인(Gemini 판단불가)'
             else: c = '사람 확인(지적 곳 다름)'
         else:
-            c = '깨끗 확인' if g.get('판정') != '고칠것' else '사람 확인(Astra 놓침?)'
+            if g.get('판정') != '고칠것': c = '깨끗 확인'
+            elif not real: c = '깨끗 확인(Gemini는 \\it·세트 발문만)'
+            else: c = '사람 확인(Astra 놓침?)'
         C[c] += 1
-        ws.append([c, int(i), x['판정'], g.get('판정', ''), ', '.join(sorted(pa & pg)), fmt(x), fmt(g), str(x.get('내답', ''))[:150],
+        ws.append([c, '세트' if i in SET else '', int(i), x['판정'], g.get('판정', ''), ', '.join(sorted(pa & pg)), fmt(x), fmt(g), str(x.get('내답', ''))[:150],
                    str(g.get('내답', ''))[:150], str(byid.get(i, {}).get('정답칸', ''))[:150], CMS + i, ''])
-    ws.freeze_panes = 'C2'; ws.auto_filter.ref = ws.dimensions
-    for col, wd in zip('ABCDEFGHIJKL', (24, 10, 9, 9, 10, 60, 60, 18, 18, 18, 12, 12)): ws.column_dimensions[col].width = wd
+    ws.freeze_panes = 'D2'; ws.auto_filter.ref = ws.dimensions
+    for col, wd in zip('ABCDEFGHIJKLM', (28, 6, 10, 9, 9, 10, 60, 60, 18, 18, 18, 12, 12)): ws.column_dimensions[col].width = wd
     s = wb.create_sheet('요약')
     for k, v in C.most_common(): s.append([k, v])
     out = os.path.join(a.작업, '교차', f'교차결과_{datetime.datetime.now():%m%d_%H%M}.xlsx'); wb.save(out)
@@ -542,7 +569,7 @@ def cmd_state(a):
 def main():
     if hasattr(sys.stdout, 'reconfigure'): sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     ap = argparse.ArgumentParser()
-    ap.add_argument('명령', choices=['준비', '그림', '실행', '정리', '상태', '교차'])
+    ap.add_argument('명령', choices=['준비', '그림', '실행', '정리', '상태', '교차', '교차정리'])
     ap.add_argument('--작업', default=os.path.join(HERE, '작업'))
     ap.add_argument('--xlsx'); ap.add_argument('--비번', default='')
     ap.add_argument('--크기', type=int, default=40, help='묶음당 문항 수')
@@ -550,11 +577,12 @@ def main():
     ap.add_argument('--강도', default='medium'); ap.add_argument('--B', default='', help='두 번째 계정 CODEX_HOME')
     ap.add_argument('--범위', default='', help='묶음 번호 범위 예 1-50'); ap.add_argument('--최대', type=int, default=0)
     ap.add_argument('--시간', type=int, default=40, help='묶음 하나 제한(분)'); ap.add_argument('--한도대기', type=int, default=60)
+    ap.add_argument('--세트만', action='store_true', help='준비: 세트.json만 만들고 묶음은 안 건드림')
     ap.add_argument('--표본', type=int, default=10, help='교차: 깨끗 중 다시 볼 비율(%%)')
     ap.add_argument('--제미나이', default='gemini-helium-high', help='교차: agy 모델'); ap.add_argument('--agy', default=''); ap.add_argument('--agy인자', default='')
     ap.add_argument('--codex', default=''); ap.add_argument('--정리안함', action='store_true')
     a = ap.parse_args()
-    {'준비': cmd_prep, '그림': cmd_img, '실행': cmd_run, '정리': cmd_sum, '상태': cmd_state, '교차': cmd_cross}[a.명령](a)
+    {'준비': cmd_prep, '그림': cmd_img, '실행': cmd_run, '정리': cmd_sum, '상태': cmd_state, '교차': cmd_cross, '교차정리': cmd_cross_sum}[a.명령](a)
 
 
 if __name__ == '__main__':
