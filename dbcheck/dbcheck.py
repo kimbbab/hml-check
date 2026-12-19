@@ -418,6 +418,114 @@ def cmd_sum(a):
     wb.save(out)
     print('저장:', out); [print(f'  {r[0].value}: {r[1].value}') for r in ws0.iter_rows() if r[0].value]
 
+# ---------- 교차(Gemini, agy -p) ----------
+GEM = """너는 중학 수학 문항 검수자다. 아래 파일의 문항들(JSON 배열)을 하나씩 검수한다.
+각 문항: 해설 보기 전에 직접 풀고, 내 답과 정답칸·채점정답(자동 채점 값)·OMR(학생 입력 칸)이 맞는지, 문제·보기·해설에 수학 오류·깨진 글자·명령어 찌꺼기(ITa, \\it 등)가 있는지 본다.
+'문제HTML안보기'가 있으면 DB에 보기가 두 벌인데 서로 다른 것이다(어느 쪽이 맞는지 판단).
+지적하지 않는 것: 띄어쓰기·공백, 글꼴, \\left·\\right, 표기 관습, 문장 다듬기, ' | ' 표 칸 구분, [그림 ..] 자리 표시, 채점기준 배점. 같은 답의 다른 꼴(1/2와 \\frac{1}{2}, x\\ge3과 3\\le x)은 맞다.
+그림이 없어 풀 수 없으면 판정 '판단불가'. 그림 파일을 인터넷에서 받으려 하지 말 것.
+설명 없이 JSON 배열 하나만 출력(문항 순서 그대로, 빠짐없이):
+[{"id":"...","내답":"...","판정":"깨끗|고칠것|판단불가","지적":[{"구분":"정답 오류|채점 오류|문제 오류|해설 오류|오타·깨짐|보기 불일치","곳":"문제|보기|정답칸|채점정답|OMR|해설|채점기준","지금":"...","고칠안":"...","근거":"짧게"}]}]
+"""
+
+
+def place(z):
+    q = str(z.get('곳', ''))
+    if any(k in q for k in ('정답', '채점', 'OMR')): return '정답·채점'
+    if '해설' in q: return '해설'
+    return '문제·보기'
+
+
+def astra_results(a):
+    rd = os.path.join(a.작업, '결과'); R = {}
+    for f in sorted(os.listdir(rd)) if os.path.isdir(rd) else []:
+        if f.endswith('.json'):
+            for x in J(os.path.join(rd, f), []) or []:
+                if isinstance(x, dict) and x.get('id') and x.get('판정'): R[str(x['id'])] = x
+    return R
+
+
+def cmd_cross(a):
+    cd = os.path.join(a.작업, '교차'); os.makedirs(os.path.join(cd, '묶음'), exist_ok=True)
+    OUT = os.path.join(cd, '제미나이_결과.json'); G = J(OUT, {}) or {}
+    R = astra_results(a)
+    byid = {}
+    for f in sorted(os.listdir(os.path.join(a.작업, '묶음'))):
+        for e in J(os.path.join(a.작업, '묶음', f), []) or []: byid[str(e['id'])] = e
+    def pick(i, x):
+        if x['판정'] == '고칠것': return True
+        if x['판정'] == '깨끗' and a.표본 > 0:
+            return int(hashlib.md5(i.encode()).hexdigest(), 16) % 100 < a.표본
+        return False
+    todo = [i for i, x in R.items() if i in byid and i not in G and pick(i, x)]
+    todo.sort(key=lambda i: (R[i]['판정'] != '고칠것', i))
+    if a.최대: todo = todo[:a.최대 * a.크기]
+    agy = a.agy or shutil.which('agy') or shutil.which('agy.cmd') or shutil.which('agy.exe')
+    if not agy: sys.exit('agy 명령을 찾지 못했습니다.')
+    print(f'Astra 결과 {len(R)}문항 · 교차 대상 남은 {len(todo)}문항(고칠것 전부 + 깨끗 {a.표본}%) · 묶음 {a.크기} · 창 {a.창}', flush=True)
+    jobs = [todo[k:k + a.크기] for k in range(0, len(todo), a.크기)]
+    lock = threading.Lock(); t0 = time.time(); fail = [0]
+    def one(k_ids):
+        k, ids = k_ids
+        fp = os.path.join(cd, '묶음', f'g_{ids[0]}.json')
+        W(fp, [{kk: v for kk, v in byid[i].items() if kk != '기계검사'} for i in ids])
+        gp = os.path.join(cd, '지시.md')
+        if not os.path.exists(gp) or open(gp, encoding='utf-8').read() != GEM: open(gp, 'w', encoding='utf-8').write(GEM)
+        arg = f'파일 {gp} 의 지시대로 파일 {fp} 를 읽고 검수하세요. 설명 없이 JSON 배열 하나만 출력하세요.'
+        cmd = [agy] + (['-m', a.모델] if a.모델 else []) + a.agy인자.split() + ['-p', arg]
+        try:
+            r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=a.시간 * 60, shell=agy.lower().endswith('.cmd'))
+            out = r.stdout.decode('utf-8', 'replace') + '\n' + r.stderr.decode('utf-8', 'replace')
+        except subprocess.TimeoutExpired: out = 'TIMEOUT'
+        got = None
+        for m in re.finditer(r'\[\s*\{.*\}\s*\]', out, re.S):
+            try: got = json.loads(m.group(0))
+            except Exception: pass
+        with lock:
+            if not isinstance(got, list):
+                fail[0] += 1
+                open(os.path.join(cd, '오류.log'), 'a', encoding='utf-8').write(f'\n== {ids[0]}\n{out[-3000:]}\n')
+                print(f'  묶음 {k + 1}: JSON 못 찾음(오류.log)', flush=True)
+                if fail[0] >= 3 and not G: print('처음부터 3번 실패 → 멈춤(모델 이름·로그인 확인)'); os._exit(1)
+                return
+            n = 0
+            for x in got:
+                if isinstance(x, dict) and str(x.get('id')) in ids: G[str(x['id'])] = x; n += 1
+            W(OUT, G)
+            print(f'  묶음 {k + 1}/{len(jobs)} {n}/{len(ids)}문항 ({(time.time() - t0) / 60:.0f}분)', flush=True)
+    with cf.ThreadPoolExecutor(a.창) as ex: list(ex.map(one, enumerate(jobs)))
+    cross_sum(a, R, G, byid)
+
+
+def cross_sum(a, R, G, byid):
+    opx = need('openpyxl', 'openpyxl')
+    wb = opx.Workbook(); ws = wb.active; ws.title = '교차'
+    ws.append(['결론', '문항ID', 'Astra 판정', 'Gemini 판정', '같은 곳', 'Astra 지적', 'Gemini 지적', 'Astra 답', 'Gemini 답', '정답칸', 'CMS', '확인(사람)'])
+    from collections import Counter
+    C = Counter()
+    fmt = lambda x: '\n'.join(f"[{z.get('구분', '')}·{z.get('곳', '')}] {str(z.get('지금', ''))[:150]} → {str(z.get('고칠안', ''))[:150]} ({str(z.get('근거', ''))[:200]})" for z in (x.get('지적') or []) if isinstance(z, dict))
+    for i, g in G.items():
+        x = R.get(i)
+        if not x: continue
+        pa = {place(z) for z in x.get('지적') or [] if isinstance(z, dict)}
+        pg = {place(z) for z in g.get('지적') or [] if isinstance(z, dict)}
+        if x['판정'] == '고칠것':
+            if g.get('판정') == '고칠것' and pa & pg: c = '확정(둘 다 지적)'
+            elif g.get('판정') == '깨끗': c = '사람 확인(Gemini는 깨끗)'
+            elif g.get('판정') == '판단불가': c = '사람 확인(Gemini 판단불가)'
+            else: c = '사람 확인(지적 곳 다름)'
+        else:
+            c = '깨끗 확인' if g.get('판정') != '고칠것' else '사람 확인(Astra 놓침?)'
+        C[c] += 1
+        ws.append([c, int(i), x['판정'], g.get('판정', ''), ', '.join(sorted(pa & pg)), fmt(x), fmt(g), str(x.get('내답', ''))[:150],
+                   str(g.get('내답', ''))[:150], str(byid.get(i, {}).get('정답칸', ''))[:150], CMS + i, ''])
+    ws.freeze_panes = 'C2'; ws.auto_filter.ref = ws.dimensions
+    for col, wd in zip('ABCDEFGHIJKL', (24, 10, 9, 9, 10, 60, 60, 18, 18, 18, 12, 12)): ws.column_dimensions[col].width = wd
+    s = wb.create_sheet('요약')
+    for k, v in C.most_common(): s.append([k, v])
+    out = os.path.join(a.작업, '교차', f'교차결과_{datetime.datetime.now():%m%d_%H%M}.xlsx'); wb.save(out)
+    print('저장:', out); [print(f'  {k}: {v}') for k, v in C.most_common()]
+
 
 def cmd_state(a):
     bd, rd = os.path.join(a.작업, '묶음'), os.path.join(a.작업, '결과')
@@ -432,7 +540,7 @@ def cmd_state(a):
 def main():
     if hasattr(sys.stdout, 'reconfigure'): sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     ap = argparse.ArgumentParser()
-    ap.add_argument('명령', choices=['준비', '그림', '실행', '정리', '상태'])
+    ap.add_argument('명령', choices=['준비', '그림', '실행', '정리', '상태', '교차'])
     ap.add_argument('--작업', default=os.path.join(HERE, '작업'))
     ap.add_argument('--xlsx'); ap.add_argument('--비번', default='')
     ap.add_argument('--크기', type=int, default=40, help='묶음당 문항 수')
@@ -440,9 +548,11 @@ def main():
     ap.add_argument('--강도', default='medium'); ap.add_argument('--B', default='', help='두 번째 계정 CODEX_HOME')
     ap.add_argument('--범위', default='', help='묶음 번호 범위 예 1-50'); ap.add_argument('--최대', type=int, default=0)
     ap.add_argument('--시간', type=int, default=40, help='묶음 하나 제한(분)'); ap.add_argument('--한도대기', type=int, default=60)
+    ap.add_argument('--표본', type=int, default=10, help='교차: 깨끗 중 다시 볼 비율(%%)')
+    ap.add_argument('--agy', default=''); ap.add_argument('--agy인자', default='')
     ap.add_argument('--codex', default=''); ap.add_argument('--정리안함', action='store_true')
     a = ap.parse_args()
-    {'준비': cmd_prep, '그림': cmd_img, '실행': cmd_run, '정리': cmd_sum, '상태': cmd_state}[a.명령](a)
+    {'준비': cmd_prep, '그림': cmd_img, '실행': cmd_run, '정리': cmd_sum, '상태': cmd_state, '교차': cmd_cross}[a.명령](a)
 
 
 if __name__ == '__main__':
