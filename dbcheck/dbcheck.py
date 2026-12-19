@@ -85,15 +85,16 @@ def norm(s):
                  ('⫽', '//'), ('\\sslash', '//'), ('\\mathrel{/\\!\\!/}', '//'), ('\\mid', '|'), ('\\vert', '|'), ('\\lvert', '|'), ('\\rvert', '|'),
                  ('\\operatorname', ''), ('\\times', '×'), ('\\div', '÷'), ('_{}', '')):
         s = s.replace(x, y)
+    s = re.sub(r'\[그림[^\]]*\]', '', s).replace('\\lt', '<').replace('\\gt', '>').replace('➜', '').replace('→', '')
     s = s.replace('\\leqq', '\\le').replace('\\geqq', '\\ge').replace('≤', '\\le').replace('≥', '\\ge').replace('∶', ':')
     s = re.sub(r'\\(hspace|vspace)\{[^{}]*\}', '', s)
     s = re.sub(r'\\(mathrm|text|rm|it|mathit|bf)\s*\{([^{}]*)\}', r'\2', s)
     s = re.sub(r'\\(rm|it|mathrm|left|right|displaystyle|,|;|!|quad|qquad|cdot\b)', lambda m: '·' if m.group(1) == 'cdot' else '', s)
     s = re.sub(r'\\frac\s*(\d)(\d)', r'\\frac{\1}{\2}', s)
     s = re.sub(r'\\sqrt\s*(\d)', r'\\sqrt{\1}', s)
-    for ch in '~${} \t\n\\':
+    for ch in '~${}\\':
         s = s.replace(ch, '')
-    return s
+    return re.sub(r'\s+', '', s)
 
 
 def rule_check(it):
@@ -117,6 +118,11 @@ def rule_check(it):
         if t.startswith('OBS') and len(atv) > 1: P.append(('단일선택인데 정답칸 번호 여러 개', at[:60]))
         if t.startswith('OBM') and len(set(av)) < 2: P.append(('복수선택인데 정답 1개', ','.join(av)))
         if nch == 0: P.append(('객관식인데 보기 없음', '선택지(choices) 0개'))
+    sh = it.get('화면보기') or []
+    if sh and it['보기']:
+        if len(sh) != len(it['보기']): P.append(('보기 두 벌 수 다름', f"choices {len(it['보기'])}개 / 문제 HTML 안 보기 {len(sh)}개"))
+        for k, (x, y) in enumerate(zip(it['보기'], sh)):
+            if norm(x) != norm(y): P.append(('보기 두 벌 다름', f"{CIRC[k] if k < 10 else k + 1} choices「{x[:80]}」 / 문제 HTML「{y[:80]}」"))
     else:
         # 칸 수
         if o and len(o) != len(L) and not any(f.get('delimiter') or f.get('multi_flag') for f in o) and not (len(L) == 1 and L[0] == ['정답']):
@@ -134,7 +140,7 @@ def rule_check(it):
                 pass  # 정답이 그림
             elif not any(norm(v) and norm(v) in norm(at) for v in L[0]):
                 P.append(('정답칸과 채점 값 다름', f'정답칸 {at[:60]} / 채점 {L[0][:3]}'))
-    s = it['문제'] + it['정답칸'] + it['해설'] + ' '.join(it['보기'])
+    s = it['문제'] + ' '.join(it.get('화면보기') or []) + it['정답칸'] + it['해설'] + ' '.join(it['보기'])
     bad = re.findall('[\u1735\u1736\ufffd\ue000-\uf8ff]', s)
     if bad: P.append(('깨진 글자', ' '.join(sorted(set('U+%04X' % ord(c) for c in bad)))))
     for nm in ('문제', '해설', '정답칸'):
@@ -165,10 +171,15 @@ def cmd_prep(a):
         q = pj(R.get('question_data'), {}) or {}
         c = q.get('content', {}) or {}
         assets = q.get('assets') or []
+        qh = c.get('questionHtml') or ''
+        m = re.search(r'<d-choicewrapper.*?</d-choicewrapper>', qh, re.S)
+        shown = [h2t(x) for x in re.findall(r'<d-choicecount[^>]*>(.*?)</d-choicecount>', m.group(0), re.S)] if m else []
+        if m: qh = qh.replace(m.group(0), '')
         it = {
             'id': str(R['item_id']), '버전': str(R.get('item_detail_id') or ''), '유형코드': str(R.get('question_type') or ''),
             '난이도': str(R.get('difficulty') or ''),
-            '문제': h2t(c.get('questionHtml')) or c.get('promptText', ''),
+            '문제': h2t(qh) or c.get('promptText', ''),
+            '화면보기': shown,
             '보기': [h2t(x) if '<' in x else x for x in (c.get('choices') or [])],
             '정답칸': h2t(c.get('correctHtml')) or c.get('answerText', ''),
             '해설': h2t(c.get('explanationHtml')) or c.get('explanationText', ''),
@@ -178,8 +189,6 @@ def cmd_prep(a):
             '그림': [{'k': x.get('assetId', ''), 'role': x.get('role', ''),
                       'url': x['path'] if x.get('path', '').startswith('http') else IMGBASE + x.get('path', '')} for x in assets if x.get('path')],
         }
-        for ch in reversed(it['보기']):  # 문제 끝에 붙은 보기 글 떼기
-            if ch and it['문제'].endswith('\n' + ch): it['문제'] = it['문제'][:-len(ch) - 1].rstrip()
         it['규칙'] = rule_check(it)
         items.append(it)
     print(f'문항 {len(items)}개 읽음')
@@ -197,6 +206,9 @@ def cmd_prep(a):
             L = leaves(it['_ans'])
             e = {'id': it['id'], '형식': TN.get(it['유형코드'], it['유형코드']), '문제': it['문제']}
             if it['보기']: e['보기'] = [f'{CIRC[k] if k < 10 else k + 1} {x}' for k, x in enumerate(it['보기'])]
+            sh = it['화면보기']
+            if sh and [norm(x) for x in sh] != [norm(x) for x in it['보기']]:
+                e['문제HTML안보기'] = [f'{CIRC[k] if k < 10 else k + 1} {x}' for k, x in enumerate(sh)]
             e['정답칸'] = it['정답칸']
             e['채점정답'] = ('사람 채점(MANUAL)' if (it['_ans'] or {}).get('rule_type') == 'MANUAL' else
                          ' ; '.join(f'{k + 1}) ' + ' 또는 '.join(g) for k, g in enumerate(L)))
@@ -231,7 +243,8 @@ AGENTS = r'''# 문항 원문 검수 (개발팀 DB 원문)
    - OMR 칸 수·앞뒤 글(단위 등)·보기가 정답과 안 맞으면 '채점 오류'. 단위가 OMR 뒤 글에 있으면 정답 값에는 단위가 없어도 된다.
    - 채점정답이 "정답"이라는 글자뿐이면 '채점 오류'로 적되 설명에 "정답 값 없음"이라 쓴다.
 3. **문제·해설 오류**: 조건 모순, 답이 여러 개/없음, 해설 계산 실수, 해설 결론과 정답칸 불일치, 보기 번호 잘못, 깨진 글자·명령어(예: `ITa`, `\it` 찌꺼기, `᜶`), 수식 오타.
-4. `기계검사` 줄이 있으면 사람이 아닌 프로그램이 의심한 것이다. 진짜 문제인지 판단해서 맞으면 지적에 넣고, 아니면 무시한다.
+4. `문제HTML안보기`가 있으면 DB에 보기가 두 벌(`보기`=choices, `문제HTML안보기`=문제 HTML 안에 들어 있는 보기)인데 서로 다른 것이다. 어느 쪽이 맞는지(정답·해설과 맞는 쪽) 판단해 `구분: 보기 불일치`, `곳: 보기`로 적고 `지금`에 두 글, `고칠안`에 맞는 글을 쓴다. 공백·글꼴만 다르면 무시.
+5. `기계검사` 줄이 있으면 사람이 아닌 프로그램이 의심한 것이다. 진짜 문제인지 판단해서 맞으면 지적에 넣고, 아니면 무시한다.
 
 ## 지적하지 않는 것
 띄어쓰기·공백, 글꼴(정체/기울임), `\left`·`\right`, 표기 관습(22.7××× 등), 문장 다듬기 제안, 문제 난이도, ` | ` 표 칸 구분, `[그림 img-1]` 자리 표시, 채점기준의 배점 비율.
@@ -248,7 +261,7 @@ AGENTS = r'''# 문항 원문 검수 (개발팀 DB 원문)
 ]
 ```
 - 판정: `깨끗` / `고칠것` / `판단불가` 중 하나.
-- 구분: `정답 오류`(정답 자체가 틀림) / `채점 오류`(정답은 맞는데 채점정답·OMR이 틀림) / `문제 오류` / `해설 오류` / `오타·깨짐`.
+- 구분: `정답 오류`(정답 자체가 틀림) / `채점 오류`(정답은 맞는데 채점정답·OMR이 틀림) / `문제 오류` / `해설 오류` / `오타·깨짐` / `보기 불일치`.
 - 곳: 문제·보기·정답칸·채점정답·OMR·해설·채점기준 중.
 - 지금: 지금 글을 짧게 그대로 옮김. 고칠안: 바꿀 글(수식은 원래 글처럼 `$..$`). 확신: 높음/중간/낮음.
 - 10문항마다 결과 파일을 덮어써 저장해서 중간에 끊겨도 이어 할 수 있게 한다(이미 있는 결과 파일의 문항은 다시 하지 않는다).
