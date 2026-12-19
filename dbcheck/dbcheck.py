@@ -12,6 +12,7 @@ import argparse, concurrent.futures as cf, datetime, hashlib, html, io, json, os
 import subprocess, sys, threading, time, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+NOWIN = {'creationflags': 0x08000000} if os.name == 'nt' else {}   # Windows: 새 콘솔 창 안 띄움
 CMS = 'https://itemcms.dongahub.com/item/all/detail.donga?itemId='
 IMGBASE = 'https://items.dongahub.com/itembank'
 CIRC = '①②③④⑤⑥⑦⑧⑨⑩'
@@ -331,7 +332,7 @@ def cmd_run(a):
     todo = [n for n in names if left(n)]
     if a.최대: todo = todo[:a.최대]
     print(f'남은 묶음 {len(todo)}개 / 전체 {len(names)}개, 창 {a.창}, 모델 {a.모델 or "기본"} {a.강도}', flush=True)
-    try: HELP = subprocess.run([codex, 'exec', '--help'], capture_output=True, timeout=60).stdout.decode('utf-8', 'replace')
+    try: HELP = subprocess.run([codex, 'exec', '--help'], capture_output=True, timeout=60, **NOWIN).stdout.decode('utf-8', 'replace')
     except Exception: HELP = ''
     has = lambda flag: re.search(r'(^|[\s,])' + re.escape(flag) + r'(?=[\s,=<\[]|$)', HELP, re.M) is not None
     X = ['--sandbox', 'workspace-write'] if has('--sandbox') else (['--full-auto'] if has('--full-auto') else [])
@@ -369,7 +370,7 @@ def cmd_run(a):
             lg = os.path.join(a.작업, '로그', f'{n}.log')
             try:
                 p = subprocess.run(cmd, input=prompt.encode('utf-8'), cwd=a.작업, env=env,
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=a.시간 * 60)
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=a.시간 * 60, **NOWIN)
                 out = p.stdout.decode('utf-8', 'replace'); p_rc = p.returncode
             except subprocess.TimeoutExpired as e:
                 p_rc = -1
@@ -509,7 +510,7 @@ def cmd_cross(a):
         arg = f'파일 {gp} 의 지시대로 파일 {fp} 를 읽고 검수하세요. 설명 없이 JSON 배열 하나만 출력하세요.'
         cmd = [agy] + (['--model', a.제미나이] if a.제미나이 else []) + a.agy인자.split() + ['-p', arg]
         try:
-            r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=a.시간 * 60, shell=agy.lower().endswith('.cmd'))
+            r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=a.시간 * 60, shell=agy.lower().endswith('.cmd'), **NOWIN)
             out = r.stdout.decode('utf-8', 'replace') + '\n' + r.stderr.decode('utf-8', 'replace')
         except subprocess.TimeoutExpired: out = 'TIMEOUT'
         got = None
