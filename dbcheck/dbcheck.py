@@ -515,17 +515,81 @@ def cmd_cross(a):
     cross_sum(a, R, G, byid)
 
 
+def is_noise(z, i, SET):
+    t = ' '.join(str(z.get(k, '')) for k in ('지금', '고칠안', '근거'))
+    if z.get('구분') == '오타·깨짐' and re.search(r'\\it\b|기울임|이탤릭', t) and not re.search(r'ITa|깨진|᜶', t): return True
+    if i in SET and z.get('구분') == '문제 오류' and re.search(r'발문|묻는|위 문제|앞 문제|위 그림|질문', t): return True
+    return False
+
+
+# ---------- 재검(고칠것만 더 센 강도로) ----------
+def cmd_recheck(a):
+    base = a.작업; rw = os.path.join(base, '재검'); bd = os.path.join(rw, '묶음')
+    os.makedirs(bd, exist_ok=True)
+    SET = J(os.path.join(base, '세트.json'), {}) or {}
+    R = astra_results(a); byid = {}
+    for f in sorted(os.listdir(os.path.join(base, '묶음'))):
+        for e in J(os.path.join(base, '묶음', f), []) or []: byid[str(e['id'])] = e
+    have = set()
+    for f in os.listdir(bd):
+        for e in J(os.path.join(bd, f), []) or []: have.add(str(e['id']))
+    ids = []
+    for i, x in R.items():
+        if x.get('판정') != '고칠것' or i in have or i not in byid: continue
+        zs = [z for z in x.get('지적') or [] if isinstance(z, dict)]
+        if zs and all(is_noise(z, i, SET) for z in zs) and not a.잡음포함: continue
+        ids.append(i)
+    ids.sort()
+    n0 = len([f for f in os.listdir(bd) if f.endswith('.json')])
+    for k in range(0, len(ids), a.크기):
+        out = []
+        for i in ids[k:k + a.크기]:
+            e = dict(byid[i])
+            if i in SET: e['세트문항'] = '예 — 공통 발문(지문)은 이 자료에 없음. 발문이 없거나 "위 문제"를 가리켜도 지적하지 말 것'
+            out.append(e)
+        n0 += 1; W(os.path.join(bd, f'묶음_{n0:04d}.json'), out)
+    with open(os.path.join(rw, 'AGENTS.md'), 'w', encoding='utf-8') as f: f.write(AGENTS + rules_text())
+    print(f'재검 새 대상 {len(ids)}문항(고칠것 중 \\it·세트 발문만인 것 {"포함" if a.잡음포함 else "뺌"}) → 재검 묶음 {n0}개', flush=True)
+    a2 = argparse.Namespace(**vars(a)); a2.작업 = rw; a2.정리안함 = True
+    cmd_run(a2)
+    recheck_sum(a, R, byid, SET)
+
+
+def recheck_sum(a, R, byid, SET):
+    rw = os.path.join(a.작업, '재검'); a2 = argparse.Namespace(**vars(a)); a2.작업 = rw
+    X = astra_results(a2)
+    opx = need('openpyxl', 'openpyxl')
+    wb = opx.Workbook(); ws = wb.active; ws.title = '재검'
+    ws.append(['결론', '세트', '문항ID', '1차 지적(medium)', f'재검 지적({a.강도})', '재검 답', '정답칸', '채점정답', 'CMS', '확인(사람)'])
+    from collections import Counter
+    C = Counter()
+    fmt = lambda x: '\n'.join(f"[{z.get('구분', '')}·{z.get('곳', '')}] {str(z.get('지금', ''))[:150]} → {str(z.get('고칠안', ''))[:150]} ({str(z.get('근거', ''))[:200]})" for z in (x.get('지적') or []) if isinstance(z, dict))
+    for i, y in sorted(X.items()):
+        x = R.get(i) or {}
+        p1 = {place(z) for z in x.get('지적') or [] if isinstance(z, dict) and not is_noise(z, i, SET)}
+        real2 = [z for z in y.get('지적') or [] if isinstance(z, dict) and not is_noise(z, i, SET)]
+        p2 = {place(z) for z in real2}
+        if y.get('판정') == '고칠것' and real2: c = '확정(재검도 지적)' if p1 & p2 else '고칠것(지적 곳 바뀜)'
+        elif y.get('판정') == '판단불가': c = '재검 판단불가'
+        else: c = '뒤집힘(재검은 깨끗)'
+        C[c] += 1
+        e = byid.get(i, {})
+        ws.append([c, '세트' if i in SET else '', int(i), fmt(x), fmt(y), str(y.get('내답', ''))[:150], str(e.get('정답칸', ''))[:150], str(e.get('채점정답', ''))[:150], CMS + i, ''])
+    ws.freeze_panes = 'D2'; ws.auto_filter.ref = ws.dimensions
+    for col, wd in zip('ABCDEFGHIJ', (20, 6, 10, 60, 60, 18, 18, 18, 12, 12)): ws.column_dimensions[col].width = wd
+    s2 = wb.create_sheet('요약')
+    for k, v in C.most_common(): s2.append([k, v])
+    out = os.path.join(rw, f'재검결과_{datetime.datetime.now():%m%d_%H%M}.xlsx'); wb.save(out)
+    print('저장:', out); [print(f'  {k}: {v}') for k, v in C.most_common()]
+
+
 def cross_sum(a, R, G, byid):
     opx = need('openpyxl', 'openpyxl')
     wb = opx.Workbook(); ws = wb.active; ws.title = '교차'
     ws.append(['결론', '세트', '문항ID', 'Astra 판정', 'Gemini 판정', '같은 곳', 'Astra 지적', 'Gemini 지적', 'Astra 답', 'Gemini 답', '정답칸', 'CMS', '확인(사람)'])
     from collections import Counter
     SET = J(os.path.join(a.작업, '세트.json'), {}) or {}
-    def noise(z, i):
-        t = ' '.join(str(z.get(k, '')) for k in ('지금', '고칠안', '근거'))
-        if z.get('구분') == '오타·깨짐' and re.search(r'\\it\b|기울임|이탤릭', t) and not re.search(r'ITa|깨진|᜶', t): return True
-        if i in SET and z.get('구분') == '문제 오류' and re.search(r'발문|묻는|위 문제|앞 문제|위 그림|질문', t): return True
-        return False
+    noise = lambda z, i: is_noise(z, i, SET)
     C = Counter()
     fmt = lambda x: '\n'.join(f"[{z.get('구분', '')}·{z.get('곳', '')}] {str(z.get('지금', ''))[:150]} → {str(z.get('고칠안', ''))[:150]} ({str(z.get('근거', ''))[:200]})" for z in (x.get('지적') or []) if isinstance(z, dict))
     for i, g in G.items():
@@ -573,7 +637,7 @@ def cmd_state(a):
 def main():
     if hasattr(sys.stdout, 'reconfigure'): sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     ap = argparse.ArgumentParser()
-    ap.add_argument('명령', choices=['준비', '그림', '실행', '정리', '상태', '교차', '교차정리'])
+    ap.add_argument('명령', choices=['준비', '그림', '실행', '정리', '상태', '교차', '교차정리', '재검'])
     ap.add_argument('--작업', default=os.path.join(HERE, '작업'))
     ap.add_argument('--xlsx'); ap.add_argument('--비번', default='')
     ap.add_argument('--크기', type=int, default=40, help='묶음당 문항 수')
@@ -581,12 +645,13 @@ def main():
     ap.add_argument('--강도', default='medium'); ap.add_argument('--B', default='', help='두 번째 계정 CODEX_HOME')
     ap.add_argument('--범위', default='', help='묶음 번호 범위 예 1-50'); ap.add_argument('--최대', type=int, default=0)
     ap.add_argument('--시간', type=int, default=40, help='묶음 하나 제한(분)'); ap.add_argument('--한도대기', type=int, default=60)
+    ap.add_argument('--잡음포함', action='store_true', help='재검: \\it·세트 발문만 지적한 것도 넣기')
     ap.add_argument('--세트만', action='store_true', help='준비: 세트.json만 만들고 묶음은 안 건드림')
     ap.add_argument('--표본', type=int, default=10, help='교차: 깨끗 중 다시 볼 비율(%%)')
     ap.add_argument('--제미나이', default='gemini-helium-high', help='교차: agy 모델'); ap.add_argument('--agy', default=''); ap.add_argument('--agy인자', default='')
     ap.add_argument('--codex', default=''); ap.add_argument('--정리안함', action='store_true')
     a = ap.parse_args()
-    {'준비': cmd_prep, '그림': cmd_img, '실행': cmd_run, '정리': cmd_sum, '상태': cmd_state, '교차': cmd_cross, '교차정리': cmd_cross_sum}[a.명령](a)
+    {'준비': cmd_prep, '그림': cmd_img, '실행': cmd_run, '정리': cmd_sum, '상태': cmd_state, '교차': cmd_cross, '교차정리': cmd_cross_sum, '재검': cmd_recheck}[a.명령](a)
 
 
 if __name__ == '__main__':
