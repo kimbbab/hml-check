@@ -643,6 +643,61 @@ def cross_sum(a, R, G, byid):
     out = os.path.join(a.작업, '교차', f'교차결과_{datetime.datetime.now():%m%d_%H%M}.xlsx'); wb.save(out)
     print('저장:', out); [print(f'  {k}: {v}') for k, v in C.most_common()]
 
+# ---------- 최종(1차·재검·교차·기계 검사 한 장으로) ----------
+def cmd_final(a):
+    items = J(os.path.join(a.작업, '문항.json')); SET = J(os.path.join(a.작업, '세트.json'), {}) or {}
+    R1 = astra_results(a)
+    a2 = argparse.Namespace(**vars(a)); a2.작업 = os.path.join(a.작업, '재검'); R2 = astra_results(a2)
+    G = J(os.path.join(a.작업, '교차', '제미나이_결과.json'), {}) or {}
+    real = lambda x, i: [z for z in (x or {}).get('지적') or [] if isinstance(z, dict) and not is_noise(z, i, SET)]
+    fmt = lambda zs: '\n'.join(f"[{z.get('구분', '')}·{z.get('곳', '')}] {str(z.get('지금', ''))[:150]} → {str(z.get('고칠안', ''))[:150]} ({str(z.get('근거', ''))[:200]})" for zs_ in [zs] for z in zs_)
+    opx = need('openpyxl', 'openpyxl')
+    wb = opx.Workbook(); ws = wb.active; ws.title = '사람 볼 것'
+    H = ['결론', '우선', '문항ID', '세트', '유형코드', '구분(대표)', '1차(medium)', '재검(xhigh)', 'Gemini', '기계 검사', '정답칸', '채점정답', 'CMS', '확인(사람)', '메모']
+    ws.append(H); wu = wb.create_sheet('판단불가(그림)'); wu.append(['문항ID', '이유', 'CMS'])
+    from collections import Counter
+    C = Counter(); K = Counter(); rows = []; unk = []
+    for it in items:
+        i = it['id']; x1, x2, g = R1.get(i), R2.get(i), G.get(i)
+        r1, r2, rg = real(x1, i), real(x2, i), real(g, i)
+        p1, p2, pg = ({place(z) for z in r} for r in (r1, r2, rg))
+        rule = [f'{p}: {q}' for p, q in it['규칙']]
+        j1, j2 = (x1 or {}).get('판정'), (x2 or {}).get('판정')
+        if x2:
+            if j2 == '고칠것' and r2 and (p2 & (p1 | pg)): c, pr = '확정', 1
+            elif j2 == '고칠것' and r2 and j1 != '고칠것': c, pr = '새로 잡음(재검)', 2
+            elif j2 == '고칠것' and r2: c, pr = '확인(지적 곳 다름)', 2
+            elif j1 == '고칠것' and r1: c, pr = '뒤집힘(재검은 깨끗)', 3
+            else: c, pr = '', 0
+        elif j1 == '고칠것' and r1:
+            c, pr = ('확정', 1) if (p1 & pg) else ('확인(1차만)', 2)
+        else: c, pr = '', 0
+        if not c and (g or {}).get('판정') == '고칠것' and rg: c, pr = '확인(Gemini만)', 3
+        if not c and rule: c, pr = '기계 검사만', 2
+        if not c and j1 == '판단불가' and j2 != '고칠것' and j2 != '깨끗':
+            unk.append(i); wu.append([int(i), str((x1 or {}).get('이유', ''))[:200], CMS + i])
+        if not c: continue
+        C[c] += 1
+        zs = r2 or r1 or rg
+        rep_k = zs[0].get('구분', '') if zs else ('기계 검사' if rule else '')
+        K[rep_k] += 1
+        rows.append([c, pr, int(i), '세트' if i in SET else '', it['유형코드'], rep_k, fmt(r1), fmt(r2), fmt(rg), '\n'.join(rule),
+                     it['정답칸'][:200], ' ; '.join(' 또는 '.join(gg) for gg in leaves(it['_ans']))[:200], CMS + i, '', ''])
+    rows.sort(key=lambda r: (r[1], r[5], r[2]))
+    for r in rows: ws.append(r)
+    for w in (ws, wu): w.freeze_panes = 'D2'; w.auto_filter.ref = w.dimensions
+    for col, wd in zip('ABCDEFGHIJKLMNO', (16, 5, 10, 5, 9, 11, 50, 50, 50, 30, 18, 18, 12, 10, 20)): ws.column_dimensions[col].width = wd
+    s2 = wb.create_sheet('요약', 0)
+    s2.append(['전체 문항', len(items)]); s2.append(['1차 끝', len(R1)]); s2.append(['재검(xhigh) 끝', len(R2)]); s2.append(['Gemini 교차 끝', len(G)]); s2.append([])
+    s2.append(['결론', '문항 수'])
+    for k in ('확정', '새로 잡음(재검)', '확인(1차만)', '확인(지적 곳 다름)', '기계 검사만', '확인(Gemini만)', '뒤집힘(재검은 깨끗)'): s2.append([k, C.get(k, 0)])
+    s2.append(['판단불가(그림, 회사 PC에서 다시)', len(unk)]); s2.append([]); s2.append(['대표 구분', '문항 수'])
+    for k, v in K.most_common(): s2.append([k, v])
+    s2.append([]); s2.append(['우선 1=두 AI 이상 같은 곳 지적, 2=하나만, 3=참고. \\it 기울임·세트 문항 발문 없음 지적은 뺐음.'])
+    out = os.path.join(a.작업, f'최종_검수_{datetime.datetime.now():%m%d_%H%M}.xlsx'); wb.save(out)
+    open(os.path.join(a.작업, '판단불가_그림.txt'), 'w', encoding='utf-8').write('\n'.join(unk))
+    print('저장:', out); [print(f'  {r[0].value}: {r[1].value}') for r in s2.iter_rows(max_row=15) if r[0].value]
+
 
 def cmd_state(a):
     bd, rd = os.path.join(a.작업, '묶음'), os.path.join(a.작업, '결과')
@@ -657,7 +712,7 @@ def cmd_state(a):
 def main():
     if hasattr(sys.stdout, 'reconfigure'): sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     ap = argparse.ArgumentParser()
-    ap.add_argument('명령', choices=['준비', '그림', '실행', '정리', '상태', '교차', '교차정리', '재검'])
+    ap.add_argument('명령', choices=['준비', '그림', '실행', '정리', '상태', '교차', '교차정리', '재검', '최종'])
     ap.add_argument('--작업', default=os.path.join(HERE, '작업'))
     ap.add_argument('--xlsx'); ap.add_argument('--비번', default='')
     ap.add_argument('--크기', type=int, default=40, help='묶음당 문항 수')
@@ -673,7 +728,7 @@ def main():
     ap.add_argument('--제미나이', default='gemini-helium-high', help='교차: agy 모델'); ap.add_argument('--agy', default=''); ap.add_argument('--agy인자', default='')
     ap.add_argument('--codex', default=''); ap.add_argument('--정리안함', action='store_true')
     a = ap.parse_args()
-    {'준비': cmd_prep, '그림': cmd_img, '실행': cmd_run, '정리': cmd_sum, '상태': cmd_state, '교차': cmd_cross, '교차정리': cmd_cross_sum, '재검': cmd_recheck}[a.명령](a)
+    {'준비': cmd_prep, '그림': cmd_img, '실행': cmd_run, '정리': cmd_sum, '상태': cmd_state, '교차': cmd_cross, '교차정리': cmd_cross_sum, '재검': cmd_recheck, '최종': cmd_final}[a.명령](a)
 
 
 if __name__ == '__main__':
