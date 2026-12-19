@@ -302,8 +302,16 @@ def cmd_img(a):
 
 
 # ---------- 실행 ----------
+def as_list(r):
+    if isinstance(r, dict):   # Codex가 가끔 {"value":[...]} 모양으로 씀
+        for v in r.values():
+            if isinstance(v, list): return v
+        return []
+    return r if isinstance(r, list) else []
+
+
 def done_ids(p):
-    r = J(p, [])
+    r = as_list(J(p, []))
     return {str(x.get('id')) for x in r if isinstance(x, dict) and x.get('판정')} if isinstance(r, list) else set()
 
 
@@ -346,6 +354,9 @@ def cmd_run(a):
         k, n = k_n
         if dl and datetime.datetime.now() >= dl: return
         home = homes[k % len(homes)]
+        rp = os.path.join(rd, n + '.json')
+        if os.path.exists(rp) and not done_ids(rp):   # 깨졌거나 모양이 다른 결과 → 치워야 Codex가 다시 함
+            os.replace(rp, rp + f'.bad{int(time.time())}')
         for tr in range(3):
             if stop.is_set(): return
             env = dict(os.environ)
@@ -396,7 +407,7 @@ def cmd_sum(a):
     R = {}
     for f in sorted(os.listdir(rd)) if os.path.isdir(rd) else []:
         if f.endswith('.json'):
-            for x in J(os.path.join(rd, f), []) or []:
+            for x in as_list(J(os.path.join(rd, f), [])):
                 if isinstance(x, dict) and x.get('id'): R[str(x['id'])] = x
     opx = need('openpyxl', 'openpyxl')
     wb = opx.Workbook(); ws0 = wb.active; ws0.title = '요약'
@@ -457,7 +468,7 @@ def astra_results(a):
     rd = os.path.join(a.작업, '결과'); R = {}
     for f in sorted(os.listdir(rd)) if os.path.isdir(rd) else []:
         if f.endswith('.json'):
-            for x in J(os.path.join(rd, f), []) or []:
+            for x in as_list(J(os.path.join(rd, f), [])):
                 if isinstance(x, dict) and x.get('id') and x.get('판정'): R[str(x['id'])] = x
     return R
 
