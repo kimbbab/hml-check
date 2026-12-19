@@ -303,6 +303,13 @@ def cmd_run(a):
     todo = [n for n in names if left(n)]
     if a.최대: todo = todo[:a.최대]
     print(f'남은 묶음 {len(todo)}개 / 전체 {len(names)}개, 창 {a.창}, 모델 {a.모델 or "기본"} {a.강도}', flush=True)
+    try: HELP = subprocess.run([codex, 'exec', '--help'], capture_output=True, timeout=60).stdout.decode('utf-8', 'replace')
+    except Exception: HELP = ''
+    has = lambda flag: re.search(r'(^|[\s,])' + re.escape(flag) + r'(?=[\s,=<\[]|$)', HELP, re.M) is not None
+    X = ['--sandbox', 'workspace-write'] if has('--sandbox') else (['--full-auto'] if has('--full-auto') else [])
+    if has('--skip-git-repo-check'): X += ['--skip-git-repo-check']
+    CFG = has('-c') or has('--config')
+    print('codex 옵션:', ' '.join(X), '| 설정(-c)', 'O' if CFG else 'X', flush=True)
     homes = [''] + ([a.B] if a.B else [])
     stop = threading.Event(); lock = threading.Lock(); cnt = {'끝': 0, '실패': 0}
     t0 = time.time()
@@ -314,9 +321,9 @@ def cmd_run(a):
             if stop.is_set(): return
             env = dict(os.environ)
             if home: env['CODEX_HOME'] = home
-            cmd = [codex, 'exec', '--skip-git-repo-check', '--full-auto']
+            cmd = [codex, 'exec'] + X
             if a.모델: cmd += ['-m', a.모델]
-            if a.강도: cmd += ['-c', f'model_reasoning_effort={a.강도}']
+            if a.강도 and CFG: cmd += ['-c', f'model_reasoning_effort={a.강도}']
             cmd += ['-']
             prompt = f'AGENTS.md를 따라 묶음 {n.split("_")[1]} 끝까지 해 줘. 결과는 결과/{n}.json 하나만 쓴다.'
             lg = os.path.join(a.작업, '로그', f'{n}.log')
