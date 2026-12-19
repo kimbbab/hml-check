@@ -324,6 +324,7 @@ def cmd_run(a):
     CFG = has('-c') or has('--config')
     print('codex 옵션:', ' '.join(X), '| 설정(-c)', 'O' if CFG else 'X', flush=True)
     homes = [''] + ([a.B] if a.B else [])
+    bad_arg = [0]
     stop = threading.Event(); lock = threading.Lock(); cnt = {'끝': 0, '실패': 0}
     t0 = time.time()
 
@@ -343,8 +344,9 @@ def cmd_run(a):
             try:
                 p = subprocess.run(cmd, input=prompt.encode('utf-8'), cwd=a.작업, env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=a.시간 * 60)
-                out = p.stdout.decode('utf-8', 'replace')
+                out = p.stdout.decode('utf-8', 'replace'); p_rc = p.returncode
             except subprocess.TimeoutExpired as e:
+                p_rc = -1
                 out = (e.stdout or b'').decode('utf-8', 'replace') + '\n[시간 초과]'
             with open(lg, 'a', encoding='utf-8') as f: f.write(f'\n===== {datetime.datetime.now()} 시도 {tr + 1}\n' + out[-20000:])
             if not left(n):
@@ -357,9 +359,12 @@ def cmd_run(a):
             if re.search(r'usage limit|rate limit|quota|limit reached|try again (in|at)', tl):
                 print(f'  {n}: 한도에 걸린 것 같음 → {a.한도대기}분 쉼', flush=True)
                 time.sleep(a.한도대기 * 60)
-            elif re.search(r'unexpected argument|unrecognized|invalid value|model[^\n]{0,80}(not found|does not exist|not supported|unknown|invalid)', tl):
-                print('codex 인자/모델 이름 오류로 멈춤. 로그 끝:\n' + out[-800:], flush=True)
-                stop.set(); return
+            elif p_rc != 0 and len(out) < 4000 and re.search(r'unexpected argument|unrecognized|invalid value|model[^\n]{0,80}(not found|does not exist|not supported|unknown|invalid)', tl):
+                with lock:
+                    bad_arg[0] += 1
+                    print(f'  {n}: codex 인자/모델 오류 같음({bad_arg[0]}번째). 로그 끝:\n' + out[-500:], flush=True)
+                    if bad_arg[0] >= 3: print('같은 오류 3번 → 멈춤', flush=True); stop.set()
+                return
         with lock: cnt['실패'] += 1
         print(f'  {n} 3번 해도 덜 끝남(남은 {len(left(n))}문항) — 다음 실행 때 다시', flush=True)
 
