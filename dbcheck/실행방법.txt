@@ -1,0 +1,10 @@
+개발팀 문항 원문(엑셀) 검수 — dbcheck.py
+
+1) 준비 (몇 초): python dbcheck.py 준비 --xlsx "문제은행 중학 문항 - HML 출처_20261218.xlsx" --비번 (파일 비번)
+   → 작업\문항.json, 작업\묶음\묶음_0001~.json(40문항씩), 작업\AGENTS.md, 기계 검사(정답 JSON·OMR) 결과
+2) 그림 (선택, 권장): python dbcheck.py 그림  → 작업\img\ (Codex가 그림 보고 풀게)
+3) 실행: python dbcheck.py 실행 --창 4 --모델 gpt-6.3-astra --강도 medium
+   - 시범: --최대 3 / 범위: --범위 1-100 / 두 번째 계정: --B D:\codex_B
+   - 언제 멈춰도 다시 실행하면 남은 묶음만 이어 함. 한도 걸리면 --한도대기(60분) 쉬고 다시.
+4) 정리: python dbcheck.py 정리 → 작업\검수결과_MMDD_HHMM.xlsx (요약 / AI 지적 / 기계 검사 / 판단불가)
+상태: python dbcheck.py 상태

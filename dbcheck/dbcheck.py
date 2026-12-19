@@ -1,0 +1,424 @@
+# -*- coding: utf-8 -*-
+"""개발팀 문항 원문(엑셀) 검수: 준비 → (그림) → 실행(Codex 묶음 병렬) → 정리.
+
+  python dbcheck.py 준비 --xlsx "문항.xlsx" --비번 1234 [--크기 40]
+  python dbcheck.py 그림                     # 문항 그림 받기(선택, 그림 보며 풀게)
+  python dbcheck.py 실행 --창 4 --모델 gpt-6.3-astra --강도 medium
+  python dbcheck.py 정리                     # 검수결과.xlsx
+  python dbcheck.py 상태
+작업 폴더는 이 파일 옆 '작업' (--작업 으로 바꿈). 실행은 언제 멈춰도 이어 함.
+"""
+import argparse, concurrent.futures as cf, datetime, hashlib, html, io, json, os, re, shutil
+import subprocess, sys, threading, time, urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CMS = 'https://itemcms.dongahub.com/item/all/detail.donga?itemId='
+IMGBASE = 'https://items.dongahub.com/itembank'
+CIRC = '①②③④⑤⑥⑦⑧⑨⑩'
+
+
+def need(mod, pkg):
+    try:
+        return __import__(mod)
+    except ImportError:
+        subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', pkg])
+        return __import__(mod)
+
+
+def J(p, d=None):
+    try:
+        with open(p, encoding='utf-8') as f: return json.load(f)
+    except Exception: return d
+
+
+def W(p, o):
+    t = p + '.tmp'
+    with open(t, 'w', encoding='utf-8') as f: json.dump(o, f, ensure_ascii=False, indent=1)
+    os.replace(t, p)
+
+
+# ---------- HTML → 글 ----------
+def h2t(s):
+    if not s: return ''
+    s = re.sub(r'<img[^>]*data-asset-id="([^"]+)"[^>]*>', r' [그림 \1] ', s)
+    s = re.sub(r'<img[^>]*>', ' [그림] ', s)
+    s = re.sub(r'<br\s*/?>', '\n', s)
+    s = re.sub(r'</(p|div|tr|li|h\d)>', '\n', s)
+    s = re.sub(r'</t[dh]>', ' | ', s)
+    s = re.sub(r'<[^>]+>', '', s)
+    s = html.unescape(s).replace('\xa0', ' ')
+    s = re.sub(r'[ \t]+', ' ', s)
+    s = re.sub(r' *\| *\n', '\n', s)
+    return re.sub(r'\n\s*\n+', '\n', s).strip()
+
+
+def leaves(a):
+    if not isinstance(a, dict): return []
+    if a.get('rule_type') == 'VALUE': return [[x.get('value', '') for x in a.get('allowed_answer', [])]]
+    out = []
+    for n in a.get('nodes') or []: out += leaves(n)
+    return out
+
+
+def omr_short(o):
+    """OMR 칸을 읽기 쉬운 한 줄로."""
+    out = []
+    for i, f in enumerate(o or []):
+        t = f.get('type') or ('객관식' if f.get('options') else '?')
+        s = t
+        if f.get('title'): s += ' ' + str(f['title'])
+        if f.get('pre_text'): s = f"{s} 앞[{f['pre_text'].get('value', '')}]"
+        if f.get('post_text'): s = f"{s} 뒤[{f['post_text'].get('value', '')}]"
+        if f.get('options') and t not in ('객관식', 'BUTTON'): s += ' 보기[' + ' / '.join(x.get('value', '') for x in f['options']) + ']'
+        if f.get('delimiter'): s += f" 구분[{f['delimiter']}]"
+        if f.get('left_fields'): s += ' 왼쪽[' + ' / '.join(x.get('value', '') for x in f['left_fields']) + ']'
+        if f.get('right_fields'): s += ' 오른쪽[' + ' / '.join(x.get('value', '') for x in f['right_fields']) + ']'
+        out.append(f'{i + 1}) {s}')
+    return '; '.join(out)
+
+
+# ---------- 규칙 검사(AI 없이) ----------
+def norm(s):
+    s = html.unescape(s or '')
+    s = s.replace('\\dfrac', '\\frac').replace('\\tfrac', '\\frac').replace('\\leq', '\\le').replace('\\geq', '\\ge')
+    for x, y in (('\\not=', '\\ne'), ('\\neq', '\\ne'), ('\\bar', '\\overline'), ('∠', '\\angle'), ('△', '\\triangle'),
+                 ('⫽', '//'), ('\\sslash', '//'), ('\\mathrel{/\\!\\!/}', '//'), ('\\mid', '|'), ('\\vert', '|'), ('\\lvert', '|'), ('\\rvert', '|'),
+                 ('\\operatorname', ''), ('\\times', '×'), ('\\div', '÷'), ('_{}', '')):
+        s = s.replace(x, y)
+    s = s.replace('\\leqq', '\\le').replace('\\geqq', '\\ge').replace('≤', '\\le').replace('≥', '\\ge').replace('∶', ':')
+    s = re.sub(r'\\(hspace|vspace)\{[^{}]*\}', '', s)
+    s = re.sub(r'\\(mathrm|text|rm|it|mathit|bf)\s*\{([^{}]*)\}', r'\2', s)
+    s = re.sub(r'\\(rm|it|mathrm|left|right|displaystyle|,|;|!|quad|qquad|cdot\b)', lambda m: '·' if m.group(1) == 'cdot' else '', s)
+    s = re.sub(r'\\frac\s*(\d)(\d)', r'\\frac{\1}{\2}', s)
+    s = re.sub(r'\\sqrt\s*(\d)', r'\\sqrt{\1}', s)
+    for ch in '~${} \t\n\\':
+        s = s.replace(ch, '')
+    return s
+
+
+def rule_check(it):
+    """돌려줌: [(구분, 설명)]"""
+    P = []
+    a, o, t, at = it['_ans'], it['_omr'], it['유형코드'], it['정답칸']
+    if a is None: return [('정답 JSON 없음', '채점 정답(answer)이 비어 있음')]
+    if a.get('rule_type') == 'MANUAL': return []
+    L = leaves(a)
+    if not L: P.append(('정답 JSON 비어 있음', 'allowed_answer 없음'))
+    if any(v.strip() == '정답' for g in L for v in g): P.append(('정답 값이 "정답"', '채점 정답 값이 실제 답이 아니라 "정답"이라는 글자'))
+    if any(v != v.strip() for g in L for v in g): P.append(('정답 값 앞뒤 공백', ' / '.join(repr(v) for g in L for v in g if v != v.strip())))
+    if not at.strip() and t != 'SBMALD': P.append(('정답칸 비어 있음', '정답(answerText)이 비어 있음'))
+    if t.endswith('CN'):  # 객관식
+        nch = len(it['보기'])
+        av = [v.strip() for g in L for v in g]
+        atv = re.findall('[' + CIRC + ']', at)
+        if sorted(set(av)) != sorted(set(atv)): P.append(('객관식 정답 불일치', f'정답칸 {",".join(atv) or "-"} / 채점 {",".join(av)}'))
+        if nch and any(v in CIRC and CIRC.index(v) + 1 > nch for v in av): P.append(('정답 번호가 보기 수보다 큼', f'보기 {nch}개, 채점 {",".join(av)}'))
+        if t.startswith('OBS') and len(set(av)) > 1 and a.get('rule_type') != 'VALUE': P.append(('단일선택인데 정답 여러 개', ','.join(av)))
+        if t.startswith('OBS') and len(atv) > 1: P.append(('단일선택인데 정답칸 번호 여러 개', at[:60]))
+        if t.startswith('OBM') and len(set(av)) < 2: P.append(('복수선택인데 정답 1개', ','.join(av)))
+        if nch == 0: P.append(('객관식인데 보기 없음', '선택지(choices) 0개'))
+    else:
+        # 칸 수
+        if o and len(o) != len(L) and not any(f.get('delimiter') or f.get('multi_flag') for f in o) and not (len(L) == 1 and L[0] == ['정답']):
+            P.append(('OMR 칸 수와 정답 수 다름', f'OMR {len(o)}칸 / 정답 {len(L)}개'))
+        # 보기가 있는 칸: 정답이 보기 안에 있나
+        for i, f in enumerate(o or []):
+            opts = [x.get('value', '') for x in f.get('options') or []]
+            if opts and i < len(L) and not any(norm(v) in [norm(x) for x in opts] for v in L[i]):
+                P.append(('정답이 OMR 보기에 없음', f'{i + 1}번 칸 정답 {L[i][:2]} / 보기 {opts}'))
+        # 주관식 단답: 정답칸 글과 채점 값
+        if t.startswith('SBSA') and len(L) == 1 and L[0] != ['정답']:
+            if any(norm(v) in ('풀이참조', '풀이참고', '해설참조') for v in L[0]):
+                P.append(('채점 값이 "풀이 참조"', f'정답칸 {at[:60]}'))
+            elif '[그림' in at:
+                pass  # 정답이 그림
+            elif not any(norm(v) and norm(v) in norm(at) for v in L[0]):
+                P.append(('정답칸과 채점 값 다름', f'정답칸 {at[:60]} / 채점 {L[0][:3]}'))
+    s = it['문제'] + it['정답칸'] + it['해설'] + ' '.join(it['보기'])
+    bad = re.findall('[\u1735\u1736\ufffd\ue000-\uf8ff]', s)
+    if bad: P.append(('깨진 글자', ' '.join(sorted(set('U+%04X' % ord(c) for c in bad)))))
+    for nm in ('문제', '해설', '정답칸'):
+        if it[nm].count('$') % 2: P.append(('$ 짝 안 맞음', nm))
+    return P
+
+
+# ---------- 준비 ----------
+def cmd_prep(a):
+    os.makedirs(a.작업, exist_ok=True)
+    raw = open(a.xlsx, 'rb').read()
+    if raw[:4] != b'PK\x03\x04':
+        msc = need('msoffcrypto', 'msoffcrypto-tool')
+        of = msc.OfficeFile(io.BytesIO(raw)); of.load_key(password=a.비번)
+        buf = io.BytesIO(); of.decrypt(buf); raw = buf.getvalue()
+    opx = need('openpyxl', 'openpyxl')
+    ws = opx.load_workbook(io.BytesIO(raw), read_only=True).worksheets[0]
+    hdr, items = None, []
+    for r in ws.iter_rows(values_only=True):
+        if hdr is None:
+            if r and 'item_id' in [str(x).strip() for x in r]: hdr = [str(x).strip() for x in r]
+            continue
+        if not r or not r[hdr.index('item_id')]: continue
+        R = dict(zip(hdr, r))
+        def pj(s, d):
+            try: return json.loads(s) if s and str(s).strip()[:1] in '{[' else d
+            except Exception: return d
+        q = pj(R.get('question_data'), {}) or {}
+        c = q.get('content', {}) or {}
+        assets = q.get('assets') or []
+        it = {
+            'id': str(R['item_id']), '버전': str(R.get('item_detail_id') or ''), '유형코드': str(R.get('question_type') or ''),
+            '난이도': str(R.get('difficulty') or ''),
+            '문제': h2t(c.get('questionHtml')) or c.get('promptText', ''),
+            '보기': [h2t(x) if '<' in x else x for x in (c.get('choices') or [])],
+            '정답칸': h2t(c.get('correctHtml')) or c.get('answerText', ''),
+            '해설': h2t(c.get('explanationHtml')) or c.get('explanationText', ''),
+            '채점기준': h2t(c.get('gradingCriteriaHtml')),
+            '모범답안': h2t(c.get('modelAnswerHtml')),
+            '_ans': pj(R.get('answer'), None), '_omr': pj(R.get('omr'), []),
+            '그림': [{'k': x.get('assetId', ''), 'role': x.get('role', ''),
+                      'url': x['path'] if x.get('path', '').startswith('http') else IMGBASE + x.get('path', '')} for x in assets if x.get('path')],
+        }
+        for ch in reversed(it['보기']):  # 문제 끝에 붙은 보기 글 떼기
+            if ch and it['문제'].endswith('\n' + ch): it['문제'] = it['문제'][:-len(ch) - 1].rstrip()
+        it['규칙'] = rule_check(it)
+        items.append(it)
+    print(f'문항 {len(items)}개 읽음')
+    W(os.path.join(a.작업, '문항.json'), items)
+    # 묶음
+    bd = os.path.join(a.작업, '묶음'); os.makedirs(bd, exist_ok=True)
+    os.makedirs(os.path.join(a.작업, '결과'), exist_ok=True)
+    for f in os.listdir(bd): os.remove(os.path.join(bd, f))
+    TN = {'SBSANM': '주관식 단답', 'SBMANM': '주관식 여러 답', 'OBSACN': '객관식 하나', 'OBMACN': '객관식 여럿', 'OBSAOX': 'OX', 'OBMAOX': 'OX 여럿', 'ESBA00': '서술형'}
+    n = 0
+    for i in range(0, len(items), a.크기):
+        n += 1
+        out = []
+        for it in items[i:i + a.크기]:
+            L = leaves(it['_ans'])
+            e = {'id': it['id'], '형식': TN.get(it['유형코드'], it['유형코드']), '문제': it['문제']}
+            if it['보기']: e['보기'] = [f'{CIRC[k] if k < 10 else k + 1} {x}' for k, x in enumerate(it['보기'])]
+            e['정답칸'] = it['정답칸']
+            e['채점정답'] = ('사람 채점(MANUAL)' if (it['_ans'] or {}).get('rule_type') == 'MANUAL' else
+                         ' ; '.join(f'{k + 1}) ' + ' 또는 '.join(g) for k, g in enumerate(L)))
+            e['OMR'] = omr_short(it['_omr'])
+            e['해설'] = it['해설']
+            if it['채점기준']: e['채점기준'] = it['채점기준']
+            if it['모범답안']: e['모범답안'] = it['모범답안']
+            if it['그림']: e['그림파일'] = [f"img/{it['id']}_{g['k']}.png ({g['role']})" for g in it['그림']]
+            if it['규칙']: e['기계검사'] = [f'{x}: {y}' for x, y in it['규칙']]
+            out.append(e)
+        W(os.path.join(bd, f'묶음_{n:04d}.json'), out)
+    with open(os.path.join(a.작업, 'AGENTS.md'), 'w', encoding='utf-8') as f: f.write(AGENTS + rules_text())
+    nr = sum(1 for it in items if it['규칙'])
+    print(f'묶음 {n}개(묶음당 {a.크기}) → {bd}\n기계 검사 걸린 문항 {nr}개')
+
+
+def rules_text():
+    for p in (os.path.join(HERE, '규칙집.md'), os.path.join(HERE, '..', '루프', '규칙집.md')):
+        if os.path.exists(p): return '\n\n---\n# 공통 규칙집\n' + open(p, encoding='utf-8').read()
+    return ''
+
+
+AGENTS = r'''# 문항 원문 검수 (개발팀 DB 원문)
+
+이 폴더의 `묶음/묶음_NNNN.json`은 중학 수학 문제은행 문항들이다(개발팀 DB에서 뽑은 글. HTML 태그는 글로 바꿈, 표 칸은 ` | `).
+"묶음 NNNN 해 줘"라고 하면 그 묶음의 **모든 문항**을 검수해서 `결과/묶음_NNNN.json` 한 파일만 쓴다. 중간 보고·질문 없이 끝까지 하고, 다른 파일은 고치지 않는다.
+
+## 각 문항에서 볼 것
+1. **직접 풀기**: 해설을 보기 전에 문제를 직접 풀어 답을 낸다. 그림이 필요하면 `그림파일`(있으면 `img/` 아래 PNG)을 열어 본다. 그림 파일이 없고 그림 없이는 못 풀면 '판단불가'.
+2. **정답 확인**: 내 답과 `정답칸`, `채점정답`(자동 채점에 쓰는 값), `OMR`(학생 입력 칸)이 서로 맞는지.
+   - 채점정답은 학생 입력과 비교하는 값이다. 값이 정답과 다르거나, 빠졌거나, 다른 칸 순서로 들어가 있으면 '채점 오류'.
+   - OMR 칸 수·앞뒤 글(단위 등)·보기가 정답과 안 맞으면 '채점 오류'. 단위가 OMR 뒤 글에 있으면 정답 값에는 단위가 없어도 된다.
+   - 채점정답이 "정답"이라는 글자뿐이면 '채점 오류'로 적되 설명에 "정답 값 없음"이라 쓴다.
+3. **문제·해설 오류**: 조건 모순, 답이 여러 개/없음, 해설 계산 실수, 해설 결론과 정답칸 불일치, 보기 번호 잘못, 깨진 글자·명령어(예: `ITa`, `\it` 찌꺼기, `᜶`), 수식 오타.
+4. `기계검사` 줄이 있으면 사람이 아닌 프로그램이 의심한 것이다. 진짜 문제인지 판단해서 맞으면 지적에 넣고, 아니면 무시한다.
+
+## 지적하지 않는 것
+띄어쓰기·공백, 글꼴(정체/기울임), `\left`·`\right`, 표기 관습(22.7××× 등), 문장 다듬기 제안, 문제 난이도, ` | ` 표 칸 구분, `[그림 img-1]` 자리 표시, 채점기준의 배점 비율.
+같은 답을 다른 꼴로 쓴 것(1/2와 \frac{1}{2}, x\ge3과 3\le x)은 맞다.
+
+## 결과 파일 형식 (`결과/묶음_NNNN.json`)
+묶음의 모든 문항을 같은 순서로 넣은 JSON 배열:
+```json
+[
+ {"id": "2217731", "내답": "(1) 2 (2) 7 ...", "판정": "깨끗"},
+ {"id": "2224669", "내답": "③", "판정": "고칠것",
+  "지적": [{"구분": "정답 오류", "곳": "정답칸·채점정답", "지금": "②", "고칠안": "③", "근거": "x=3일 때 ...", "확신": "높음"}]},
+ {"id": "2233428", "내답": "", "판정": "판단불가", "이유": "그림 없이 길이를 알 수 없음"}
+]
+```
+- 판정: `깨끗` / `고칠것` / `판단불가` 중 하나.
+- 구분: `정답 오류`(정답 자체가 틀림) / `채점 오류`(정답은 맞는데 채점정답·OMR이 틀림) / `문제 오류` / `해설 오류` / `오타·깨짐`.
+- 곳: 문제·보기·정답칸·채점정답·OMR·해설·채점기준 중.
+- 지금: 지금 글을 짧게 그대로 옮김. 고칠안: 바꿀 글(수식은 원래 글처럼 `$..$`). 확신: 높음/중간/낮음.
+- 10문항마다 결과 파일을 덮어써 저장해서 중간에 끊겨도 이어 할 수 있게 한다(이미 있는 결과 파일의 문항은 다시 하지 않는다).
+'''
+
+
+# ---------- 그림 ----------
+def cmd_img(a):
+    items = J(os.path.join(a.작업, '문항.json'))
+    d = os.path.join(a.작업, 'img'); os.makedirs(d, exist_ok=True)
+    jobs = [(g['url'], os.path.join(d, f"{it['id']}_{g['k']}.png")) for it in items for g in it['그림']]
+    jobs = [j for j in jobs if not os.path.exists(j[1])]
+    print(f'받을 그림 {len(jobs)}개')
+    ok = bad = 0; lock = threading.Lock()
+    def get(j):
+        nonlocal ok, bad
+        for t in range(3):
+            try:
+                req = urllib.request.Request(j[0], headers={'User-Agent': 'Mozilla/5.0'})
+                b = urllib.request.urlopen(req, timeout=30).read()
+                open(j[1], 'wb').write(b)
+                with lock: ok += 1
+                return
+            except Exception:
+                time.sleep(2 * (t + 1))
+        with lock: bad += 1
+    with cf.ThreadPoolExecutor(8) as ex:
+        for i, _ in enumerate(ex.map(get, jobs)):
+            if i % 500 == 0: print(f'  {i}/{len(jobs)} (실패 {bad})', flush=True)
+    print(f'그림 받음 {ok}, 실패 {bad}')
+
+
+# ---------- 실행 ----------
+def done_ids(p):
+    r = J(p, [])
+    return {str(x.get('id')) for x in r if isinstance(x, dict) and x.get('판정')} if isinstance(r, list) else set()
+
+
+def cmd_run(a):
+    bd, rd = os.path.join(a.작업, '묶음'), os.path.join(a.작업, '결과')
+    os.makedirs(rd, exist_ok=True); os.makedirs(os.path.join(a.작업, '로그'), exist_ok=True)
+    codex = a.codex or shutil.which('codex') or shutil.which('codex.cmd')
+    if not codex: sys.exit('codex 명령을 찾지 못했습니다(PATH 확인).')
+    names = sorted(f[:-5] for f in os.listdir(bd) if f.endswith('.json'))
+    if a.범위:
+        lo, hi = (int(x) for x in a.범위.split('-'))
+        names = [n for n in names if lo <= int(n.split('_')[1]) <= hi]
+
+    def left(n):
+        want = {str(x['id']) for x in J(os.path.join(bd, n + '.json'), [])}
+        return want - done_ids(os.path.join(rd, n + '.json'))
+    todo = [n for n in names if left(n)]
+    if a.최대: todo = todo[:a.최대]
+    print(f'남은 묶음 {len(todo)}개 / 전체 {len(names)}개, 창 {a.창}, 모델 {a.모델 or "기본"} {a.강도}', flush=True)
+    homes = [''] + ([a.B] if a.B else [])
+    stop = threading.Event(); lock = threading.Lock(); cnt = {'끝': 0, '실패': 0}
+    t0 = time.time()
+
+    def one(k_n):
+        k, n = k_n
+        home = homes[k % len(homes)]
+        for tr in range(3):
+            if stop.is_set(): return
+            env = dict(os.environ)
+            if home: env['CODEX_HOME'] = home
+            cmd = [codex, 'exec', '--skip-git-repo-check', '--full-auto']
+            if a.모델: cmd += ['-m', a.모델]
+            if a.강도: cmd += ['-c', f'model_reasoning_effort={a.강도}']
+            cmd += ['-']
+            prompt = f'AGENTS.md를 따라 묶음 {n.split("_")[1]} 끝까지 해 줘. 결과는 결과/{n}.json 하나만 쓴다.'
+            lg = os.path.join(a.작업, '로그', f'{n}.log')
+            try:
+                p = subprocess.run(cmd, input=prompt.encode('utf-8'), cwd=a.작업, env=env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=a.시간 * 60)
+                out = p.stdout.decode('utf-8', 'replace')
+            except subprocess.TimeoutExpired as e:
+                out = (e.stdout or b'').decode('utf-8', 'replace') + '\n[시간 초과]'
+            with open(lg, 'a', encoding='utf-8') as f: f.write(f'\n===== {datetime.datetime.now()} 시도 {tr + 1}\n' + out[-20000:])
+            if not left(n):
+                with lock:
+                    cnt['끝'] += 1
+                    el = (time.time() - t0) / 60
+                    print(f'  {n} 끝 ({cnt["끝"]}/{len(todo)}, {el:.0f}분)', flush=True)
+                return
+            tl = out[-3000:].lower()
+            if re.search(r'usage limit|rate limit|quota|limit reached|try again (in|at)', tl):
+                print(f'  {n}: 한도에 걸린 것 같음 → {a.한도대기}분 쉼', flush=True)
+                time.sleep(a.한도대기 * 60)
+            elif re.search(r'unexpected argument|unrecognized|invalid value|model[^\n]{0,80}(not found|does not exist|not supported|unknown|invalid)', tl):
+                print('codex 인자/모델 이름 오류로 멈춤. 로그 끝:\n' + out[-800:], flush=True)
+                stop.set(); return
+        with lock: cnt['실패'] += 1
+        print(f'  {n} 3번 해도 덜 끝남(남은 {len(left(n))}문항) — 다음 실행 때 다시', flush=True)
+
+    with cf.ThreadPoolExecutor(a.창) as ex:
+        list(ex.map(one, enumerate(todo)))
+    print(f'실행 끝: 끝 {cnt["끝"]}, 덜 끝남 {cnt["실패"]}, {(time.time() - t0) / 60:.0f}분')
+    if not a.정리안함: cmd_sum(a)
+
+
+# ---------- 정리 ----------
+def cmd_sum(a):
+    items = J(os.path.join(a.작업, '문항.json'))
+    rd = os.path.join(a.작업, '결과')
+    R = {}
+    for f in sorted(os.listdir(rd)) if os.path.isdir(rd) else []:
+        if f.endswith('.json'):
+            for x in J(os.path.join(rd, f), []) or []:
+                if isinstance(x, dict) and x.get('id'): R[str(x['id'])] = x
+    opx = need('openpyxl', 'openpyxl')
+    wb = opx.Workbook(); ws0 = wb.active; ws0.title = '요약'
+    wsA = wb.create_sheet('AI 지적'); wsR = wb.create_sheet('기계 검사'); wsU = wb.create_sheet('판단불가')
+    hA = ['문항ID', '형식', '구분', '곳', '지금', '고칠안', '근거', '확신', 'AI 답', '정답칸', '채점정답', '기계 검사', 'CMS', '확인(사람)']
+    wsA.append(hA); wsR.append(['문항ID', '형식', '구분', '설명', 'AI 판정', '정답칸', 'CMS']); wsU.append(['문항ID', '형식', '이유', 'CMS'])
+    C = {}
+    for it in items:
+        x = R.get(it['id'])
+        L = leaves(it['_ans']); cj = ' ; '.join(' 또는 '.join(g) for g in L)
+        rule = ' / '.join(f'{p}: {q}' for p, q in it['규칙'])
+        pj = (x or {}).get('판정', '안 함'); C[pj] = C.get(pj, 0) + 1
+        for p, q in it['규칙']:
+            wsR.append([int(it['id']), it['유형코드'], p, q, pj, it['정답칸'][:200], CMS + it['id']])
+        if not x: continue
+        if pj == '판단불가': wsU.append([int(it['id']), it['유형코드'], str(x.get('이유', ''))[:300], CMS + it['id']])
+        for z in x.get('지적') or []:
+            if not isinstance(z, dict): continue
+            wsA.append([int(it['id']), it['유형코드'], z.get('구분', ''), z.get('곳', ''), str(z.get('지금', ''))[:500],
+                        str(z.get('고칠안', ''))[:500], str(z.get('근거', ''))[:800], z.get('확신', ''), str(x.get('내답', ''))[:200],
+                        it['정답칸'][:200], cj[:200], rule[:300], CMS + it['id'], ''])
+    from collections import Counter
+    kc = Counter(r[2].value for r in wsA.iter_rows(min_row=2)); rc = Counter(r[2].value for r in wsR.iter_rows(min_row=2))
+    ws0.append(['전체 문항', len(items)])
+    for k in ('깨끗', '고칠것', '판단불가', '안 함'): ws0.append([f'AI 판정 {k}', C.get(k, 0)])
+    ws0.append([]); ws0.append(['AI 지적 구분', '수'])
+    for k, v in kc.most_common(): ws0.append([k, v])
+    ws0.append([]); ws0.append(['기계 검사 구분', '수'])
+    for k, v in rc.most_common(): ws0.append([k, v])
+    for w in (wsA, wsR, wsU):
+        w.freeze_panes = 'A2'; w.auto_filter.ref = w.dimensions
+        for col, wd in zip('ABCDEFGHIJKLMN', (10, 9, 12, 10, 40, 40, 50, 6, 20, 20, 20, 30, 12, 12)): w.column_dimensions[col].width = wd
+    out = os.path.join(a.작업, f'검수결과_{datetime.datetime.now():%m%d_%H%M}.xlsx')
+    wb.save(out)
+    print('저장:', out); [print(f'  {r[0].value}: {r[1].value}') for r in ws0.iter_rows() if r[0].value]
+
+
+def cmd_state(a):
+    bd, rd = os.path.join(a.작업, '묶음'), os.path.join(a.작업, '결과')
+    names = sorted(f[:-5] for f in os.listdir(bd) if f.endswith('.json'))
+    tot = dn = full = 0
+    for n in names:
+        w = len(J(os.path.join(bd, n + '.json'), [])); d = len(done_ids(os.path.join(rd, n + '.json')))
+        tot += w; dn += min(d, w); full += d >= w
+    print(f'묶음 {full}/{len(names)} 끝, 문항 {dn}/{tot}')
+
+
+def main():
+    if hasattr(sys.stdout, 'reconfigure'): sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    ap = argparse.ArgumentParser()
+    ap.add_argument('명령', choices=['준비', '그림', '실행', '정리', '상태'])
+    ap.add_argument('--작업', default=os.path.join(HERE, '작업'))
+    ap.add_argument('--xlsx'); ap.add_argument('--비번', default='')
+    ap.add_argument('--크기', type=int, default=40, help='묶음당 문항 수')
+    ap.add_argument('--창', type=int, default=4); ap.add_argument('--모델', default='gpt-6.3-astra')
+    ap.add_argument('--강도', default='medium'); ap.add_argument('--B', default='', help='두 번째 계정 CODEX_HOME')
+    ap.add_argument('--범위', default='', help='묶음 번호 범위 예 1-50'); ap.add_argument('--최대', type=int, default=0)
+    ap.add_argument('--시간', type=int, default=40, help='묶음 하나 제한(분)'); ap.add_argument('--한도대기', type=int, default=60)
+    ap.add_argument('--codex', default=''); ap.add_argument('--정리안함', action='store_true')
+    a = ap.parse_args()
+    {'준비': cmd_prep, '그림': cmd_img, '실행': cmd_run, '정리': cmd_sum, '상태': cmd_state}[a.명령](a)
+
+
+if __name__ == '__main__':
+    main()
