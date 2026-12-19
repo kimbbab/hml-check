@@ -462,7 +462,7 @@ def cmd_cross(a):
     if a.최대: todo = todo[:a.최대 * a.크기]
     agy = a.agy or shutil.which('agy') or shutil.which('agy.cmd') or shutil.which('agy.exe')
     if not agy: sys.exit('agy 명령을 찾지 못했습니다.')
-    print(f'Astra 결과 {len(R)}문항 · 교차 대상 남은 {len(todo)}문항(고칠것 전부 + 깨끗 {a.표본}%) · 묶음 {a.크기} · 창 {a.창}', flush=True)
+    print(f'Astra 결과 {len(R)}문항 · 교차 대상 남은 {len(todo)}문항(고칠것 전부 + 깨끗 {a.표본}%) · 묶음 {a.크기} · 창 {a.창} · {a.제미나이}', flush=True)
     jobs = [todo[k:k + a.크기] for k in range(0, len(todo), a.크기)]
     lock = threading.Lock(); t0 = time.time(); fail = [0]
     def one(k_ids):
@@ -472,7 +472,7 @@ def cmd_cross(a):
         gp = os.path.join(cd, '지시.md')
         if not os.path.exists(gp) or open(gp, encoding='utf-8').read() != GEM: open(gp, 'w', encoding='utf-8').write(GEM)
         arg = f'파일 {gp} 의 지시대로 파일 {fp} 를 읽고 검수하세요. 설명 없이 JSON 배열 하나만 출력하세요.'
-        cmd = [agy] + (['-m', a.모델] if a.모델 else []) + a.agy인자.split() + ['-p', arg]
+        cmd = [agy] + (['--model', a.제미나이] if a.제미나이 else []) + a.agy인자.split() + ['-p', arg]
         try:
             r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=a.시간 * 60, shell=agy.lower().endswith('.cmd'))
             out = r.stdout.decode('utf-8', 'replace') + '\n' + r.stderr.decode('utf-8', 'replace')
@@ -549,7 +549,7 @@ def main():
     ap.add_argument('--범위', default='', help='묶음 번호 범위 예 1-50'); ap.add_argument('--최대', type=int, default=0)
     ap.add_argument('--시간', type=int, default=40, help='묶음 하나 제한(분)'); ap.add_argument('--한도대기', type=int, default=60)
     ap.add_argument('--표본', type=int, default=10, help='교차: 깨끗 중 다시 볼 비율(%%)')
-    ap.add_argument('--agy', default=''); ap.add_argument('--agy인자', default='')
+    ap.add_argument('--제미나이', default='gemini-helium-high', help='교차: agy 모델'); ap.add_argument('--agy', default=''); ap.add_argument('--agy인자', default='')
     ap.add_argument('--codex', default=''); ap.add_argument('--정리안함', action='store_true')
     a = ap.parse_args()
     {'준비': cmd_prep, '그림': cmd_img, '실행': cmd_run, '정리': cmd_sum, '상태': cmd_state, '교차': cmd_cross}[a.명령](a)
