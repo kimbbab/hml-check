@@ -424,7 +424,7 @@ GEM = """너는 중학 수학 문항 검수자다. 아래 파일의 문항들(JS
 '문제HTML안보기'가 있으면 DB에 보기가 두 벌인데 서로 다른 것이다(어느 쪽이 맞는지 판단).
 지적하지 않는 것: 띄어쓰기·공백, 글꼴, \\left·\\right, 표기 관습, 문장 다듬기, ' | ' 표 칸 구분, [그림 ..] 자리 표시, 채점기준 배점. 같은 답의 다른 꼴(1/2와 \\frac{1}{2}, x\\ge3과 3\\le x)은 맞다.
 그림이 없어 풀 수 없으면 판정 '판단불가'. 그림 파일을 인터넷에서 받으려 하지 말 것.
-설명 없이 JSON 배열 하나만 출력(문항 순서 그대로, 빠짐없이):
+설명 없이 JSON 배열 하나만 출력(문항 순서 그대로, 빠짐없이). JSON 문자열 안의 LaTeX 역슬래시는 반드시 \\\\ 두 개로 쓴다:
 [{"id":"...","내답":"...","판정":"깨끗|고칠것|판단불가","지적":[{"구분":"정답 오류|채점 오류|문제 오류|해설 오류|오타·깨짐|보기 불일치","곳":"문제|보기|정답칸|채점정답|OMR|해설|채점기준","지금":"...","고칠안":"...","근거":"짧게"}]}]
 """
 
@@ -479,8 +479,10 @@ def cmd_cross(a):
         except subprocess.TimeoutExpired: out = 'TIMEOUT'
         got = None
         for m in re.finditer(r'\[\s*\{.*\}\s*\]', out, re.S):
-            try: got = json.loads(m.group(0))
-            except Exception: pass
+            t = m.group(0)
+            for tt in (t, re.sub(r'\\(?!["\\/bfnrtu])', r'\\\\', t)):   # 잘못된 역슬래시(\o, \i 등) 고쳐 다시
+                try: got = json.loads(tt); break
+                except Exception: pass
         with lock:
             if not isinstance(got, list):
                 fail[0] += 1
