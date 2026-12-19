@@ -335,8 +335,16 @@ def cmd_run(a):
     stop = threading.Event(); lock = threading.Lock(); cnt = {'끝': 0, '실패': 0}
     t0 = time.time()
 
+    dl = None
+    if a.까지:
+        hh, mm = (int(x) for x in a.까지.split(':'))
+        now = datetime.datetime.now(); dl = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if dl <= now: dl += datetime.timedelta(days=1)
+        print(f'{dl:%m/%d %H:%M} 이후에는 새 묶음을 시작하지 않음', flush=True)
+
     def one(k_n):
         k, n = k_n
+        if dl and datetime.datetime.now() >= dl: return
         home = homes[k % len(homes)]
         for tr in range(3):
             if stop.is_set(): return
@@ -533,13 +541,14 @@ def cmd_recheck(a):
     have = set()
     for f in os.listdir(bd):
         for e in J(os.path.join(bd, f), []) or []: have.add(str(e['id']))
-    ids = []
+    ids, clean = [], []
     for i, x in R.items():
+        if a.깨끗도 and x.get('판정') == '깨끗' and i not in have and i in byid: clean.append(i); continue
         if x.get('판정') != '고칠것' or i in have or i not in byid: continue
         zs = [z for z in x.get('지적') or [] if isinstance(z, dict)]
         if zs and all(is_noise(z, i, SET) for z in zs) and not a.잡음포함: continue
         ids.append(i)
-    ids.sort()
+    ids.sort(); ids += sorted(clean)
     n0 = len([f for f in os.listdir(bd) if f.endswith('.json')])
     for k in range(0, len(ids), a.크기):
         out = []
@@ -549,7 +558,7 @@ def cmd_recheck(a):
             out.append(e)
         n0 += 1; W(os.path.join(bd, f'묶음_{n0:04d}.json'), out)
     with open(os.path.join(rw, 'AGENTS.md'), 'w', encoding='utf-8') as f: f.write(AGENTS + rules_text())
-    print(f'재검 새 대상 {len(ids)}문항(고칠것 중 \\it·세트 발문만인 것 {"포함" if a.잡음포함 else "뺌"}) → 재검 묶음 {n0}개', flush=True)
+    print(f'재검 새 대상 {len(ids)}문항(깨끗 {len(clean)} 포함, 고칠것 중 \\it·세트 발문만인 것 {"포함" if a.잡음포함 else "뺌"}) → 재검 묶음 {n0}개', flush=True)
     a2 = argparse.Namespace(**vars(a)); a2.작업 = rw; a2.정리안함 = True
     cmd_run(a2)
     recheck_sum(a, R, byid, SET)
@@ -645,6 +654,8 @@ def main():
     ap.add_argument('--강도', default='medium'); ap.add_argument('--B', default='', help='두 번째 계정 CODEX_HOME')
     ap.add_argument('--범위', default='', help='묶음 번호 범위 예 1-50'); ap.add_argument('--최대', type=int, default=0)
     ap.add_argument('--시간', type=int, default=40, help='묶음 하나 제한(분)'); ap.add_argument('--한도대기', type=int, default=60)
+    ap.add_argument('--깨끗도', action='store_true', help='재검: 1차 깨끗 문항도(고칠것 다음 순서로)')
+    ap.add_argument('--까지', default='', help='이 시각(HH:MM) 뒤엔 새 묶음 시작 안 함')
     ap.add_argument('--잡음포함', action='store_true', help='재검: \\it·세트 발문만 지적한 것도 넣기')
     ap.add_argument('--세트만', action='store_true', help='준비: 세트.json만 만들고 묶음은 안 건드림')
     ap.add_argument('--표본', type=int, default=10, help='교차: 깨끗 중 다시 볼 비율(%%)')
