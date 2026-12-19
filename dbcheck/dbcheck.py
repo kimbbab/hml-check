@@ -531,11 +531,15 @@ def cross_sum(a, R, G, byid):
     for i, g in G.items():
         x = R.get(i)
         if not x: continue
-        pa = {place(z) for z in x.get('지적') or [] if isinstance(z, dict)}
+        za = [z for z in x.get('지적') or [] if isinstance(z, dict)]
+        reala = [z for z in za if not noise(z, i)]
+        pa = {place(z) for z in reala}
         zs = [z for z in g.get('지적') or [] if isinstance(z, dict)]
         real = [z for z in zs if not noise(z, i)]
         pg = {place(z) for z in real}
-        if x['판정'] == '고칠것':
+        if x['판정'] == '고칠것' and za and not reala:
+            c = '넘김(Astra도 \\it·세트 발문만)'
+        elif x['판정'] == '고칠것':
             if g.get('판정') == '고칠것' and pa & pg: c = '확정(둘 다 지적)'
             elif g.get('판정') == '고칠것' and not real: c = '사람 확인(Gemini는 \\it·세트 발문만)'
             elif g.get('판정') == '깨끗': c = '사람 확인(Gemini는 깨끗)'
