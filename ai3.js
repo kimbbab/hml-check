@@ -1,5 +1,5 @@
-/* HML AI 눈검수 2026-12-21 13:20 */
-window.__hmlAi3Build='2026-12-21 13:20';
+/* HML AI 눈검수 2026-12-21 13:50 */
+window.__hmlAi3Build='2026-12-21 13:50';
 // AI 눈검수(ver3): 바로 검사(ver2) 옆 칸에 'AI 눈검수' 칸을 붙임.
 // 버튼을 누르면 이 문항의 HML 캡처(문제·해답)와 HTML 내용을 AI(기본 Claude Haiku 5.5)에 보내 비교하고, 원하면 문제풀이·메타정보도 판단함.
 // API 키와 캡처 이미지는 확장(배경)에서만 다룸: 이 페이지 코드는 키를 볼 수 없음. CMS에 쓰는 것은 수정안 [붙여넣기]·[반영]을 누를 때뿐.
@@ -215,6 +215,16 @@ window.__hmlAi3Build='2026-12-21 13:20';
   const nz=x=>String(x==null?'':x).replace(/\s+/g,'');
   function hEqs(H){ const l=[]; let c=H.HeadCtrl, n=0; while(c&&n++<5000){ if(c.CtrlID==='eqed') l.push(c); c=c.Next; } return l; }
   const hEq=c=>{ const p=c.Properties; return p?p.Item('String'):''; };
+  // HML 그림: 편집기의 그림 컨트롤(gso, '그림')을 같은 자리·같은 폭으로 새 그림으로 바꿈. 수정안 {slot, pic:몇 번째(0부터), count:이 칸 그림 수, url:새 그림 주소, r:새 그림 세로/가로, oldR:옛 그림 세로/가로}
+  function hPics(H){ const l=[]; let c=H.HeadCtrl, n=0; while(c&&n++<5000){ if(c.CtrlID==='gso'&&/그림/.test(c.UserDesc||'')) l.push(c); c=c.Next; } return l; }
+  const HPK=['TreatAsChar','TextWrap','TextFlow','HorzRelTo','VertRelTo','HorzAlign','VertAlign','HorzOffset','VertOffset','FlowWithText','AllowOverlap'];
+  async function hPicSwap(H,x){ const g=hPics(H)[x.pic], p0=g.Properties, keep={}; HPK.forEach(k=>{ try{ keep[k]=p0.Item(k); }catch(e){} });
+    const w=p0.Item('Width'), h=x.r?Math.round(w*x.r):p0.Item('Height');
+    if(!H.SetPosBySet(g.GetAnchorPos(0))) throw new Error('HML 그림 자리로 못 감'); if(!H.DeleteCtrl(g)) throw new Error('HML 옛 그림을 못 지움');
+    const c=await new Promise((res,rej)=>{ const t=setTimeout(()=>rej(new Error('HML 그림 넣기 시간 초과')),60000); try{ if(H.InsertPicture(x.url,true,1,false,false,0,w/283.465,h/283.465,c=>{ clearTimeout(t); res(c); })===false){ clearTimeout(t); rej(new Error('HML 그림 넣기 실패')); } }catch(e){ clearTimeout(t); rej(e); } });
+    if(!c||c.CtrlID!=='gso') throw new Error('HML에 새 그림이 안 들어감(편집기가 그림 주소를 못 읽었을 수 있음)');
+    try{ const p=c.Properties; let ch=false; HPK.forEach(k=>{ let v; try{ v=p.Item(k); }catch(e){ return; } if(keep[k]!=null&&v!==keep[k]){ p.SetItem(k,keep[k]); ch=true; } }); if(ch) c.Properties=p; }catch(e){}
+    const now=hPics(H), q=now[x.pic]&&now[x.pic].Properties; if(now.length!==x.count||!q||Math.abs(q.Item('Width')-w)>60||q.Item('TreatAsChar')!==keep.TreatAsChar) throw new Error('HML 새 그림이 옛 자리에 안 들어감'); }
   function openHwp(W=window){ const o=W.document.querySelector('[data-editor-url]'); if(!o) return null; return W.open(o.dataset.editorUrl,'webhwpEditor','width=1280,height=900,resizable=yes'); }
   async function hmlRun(ed,hml,say,W=window){
     const by={}; hml.forEach(x=>(by[x.slot]=by[x.slot]||[]).push(Object.assign({},x))); const slots=HORDER.filter(s=>by[s]);
@@ -237,17 +247,24 @@ window.__hmlAi3Build='2026-12-21 13:20';
         if(!hit.length&&eqs.some(c=>nz(hEq(c))===nz(x.to))){ x._done=1; return; }   // 이미 고쳐짐
         if(x.nth){ if(hit.length<x.nth) probs.push('"'+x.eq+'" '+hit.length+'개뿐'); else x._c=hit[x.nth-1]; } else if(hit.length!==1) probs.push('"'+x.eq+'" '+hit.length+'개'); else x._c=hit[0]; });
       if(probs.length) throw Object.assign(new Error(HSLOT[s]+' 수식이 안 맞아 HML은 저장 안 함: '+probs.join(', ')+' (이 칸 수식: '+eqs.map(hEq).join(' | ').slice(0,300)+')'),{manual:1});   // 수정안이 안 맞음 → 직접 수정(연속 실패로 안 셈)
-      for(const x of by[s]) if(x.eq==null&&!findTxt(x.text,x.nth)&&findTxt(x.to)) x._done=1;   // 글자도 이미 고쳐졌으면 건너뜀
+      for(const x of by[s]) if(x.eq==null&&x.pic==null&&!findTxt(x.text,x.nth)&&findTxt(x.to)) x._done=1;
+      const pj=by[s].filter(x=>x.pic!=null); if(pj.length){ const pics=hPics(H), man=m=>Object.assign(new Error(m),{manual:1});
+        if(pics.length!==pj[0].count) throw man(HSLOT[s]+' HML 그림 '+pics.length+'개, HTML 그림 '+pj[0].count+'개로 수가 달라 짝을 못 지음');
+        pj.forEach(x=>{ const q=pics[x.pic].Properties, r=q.Item('Height')/q.Item('Width'); if(x.oldR&&Math.abs(r/x.oldR-1)>0.08) throw man(HSLOT[s]+' HML '+(x.pic+1)+'번째 그림 모양이 HTML 옛 그림과 달라 짝을 못 지음'); }); }   // 글자도 이미 고쳐졌으면 건너뜀
       if(by[s].every(x=>x._done)){ say(HSLOT[s]+' HML은 이미 고쳐져 있음'); continue; }
       for(const x of by[s]){ if(x._done) continue;
+        if(x.pic!=null){ say(HSLOT[s]+' HML 그림 바꾸는 중…'); await hPicSwap(H,x); continue; }
         if(x.eq!=null){ const p=x._c.Properties; p.SetItem('String',x.to); x._c.Properties=p; if(nz(hEq(x._c))!==nz(x.to)) throw new Error('수식 바꾸기 반영 안 됨: '+x.eq); }
         else { if(!findTxt(x.text,x.nth)) throw Object.assign(new Error(HSLOT[s]+' 글자 "'+x.text+'" 없음'),{manual:1}); H.Run('Delete'); const ia=H.CreateAction('InsertText'), is=ia.CreateSet(); ia.GetDefault(is); is.SetItem('Text',x.to); if(!ia.Execute(is)) throw new Error('글자 넣기 실패'); } }
+      if(pj.length){ const t=await new Promise(res=>{ const k=setTimeout(()=>res(null),30000); try{ H.GetTextFile('HWPML2X','',x=>{ clearTimeout(k); res(String(x||'')); }); }catch(e){ clearTimeout(k); res(null); } });   // 새 그림을 편집기가 못 읽었으면 문서를 못 만듦 → 저장하지 않음
+        if(!t||!/<BINDATA\b/.test(t)) throw new Error(HSLOT[s]+' 새 그림을 편집기가 읽지 못함(HML은 저장 안 함)'); }
       say(HSLOT[s]+' 저장 중…'); closeM(); const before=W.webhwpSavedHml[s]||'';
       ed.document.querySelector('[data-webhwp-action=save]').click();
       await until(()=>{ if(/실패|읽지 못했습니다/.test(st())) throw hard(HSLOT[s]+' 저장 실패: '+st()); return (W.webhwpSavedHml[s]||'')!==before&&W.webhwpSavedImage[s]; },120000,HSLOT[s]+' 저장');
       await until(()=>!/중입니다/.test(st()),60000,HSLOT[s]+' 다시 열기'); await nap(800); closeM();
       const after=hEqs(Hf()).map(hEq), miss=by[s].filter(x=>x.eq!=null&&!x._done&&!after.some(a=>nz(a)===nz(x.to)));
       if(miss.length) throw new Error(HSLOT[s]+' 저장 뒤 확인 실패: '+miss.map(x=>x.to).join(', '));
+      if(pj.length&&hPics(Hf()).length!==pj[0].count) throw new Error(HSLOT[s]+' 저장 뒤 HML 그림 수가 달라짐');
       done.push(s); }
     try{ ed.close(); }catch(e){}
     return done; }
@@ -736,6 +753,12 @@ window.__hmlAi3Build='2026-12-21 13:20';
       for(const r of reps){ walkStr(d,[],(o,k,v)=>{ if(/Text$/.test(k)||!v.includes('<img')) return; const nv=v.replace(IMG_RE,t=>attr(t,'src')===r.oldSrc?(n++,swapTag(t,r.newSrc,r.sz)):t); if(nv!==v){ o[k]=nv; ch=true; } });
         (Array.isArray(d.assets)?d.assets:[]).forEach(a=>{ if(a&&a.path===r.oldSrc){ a.path=r.newSrc; if('external' in a) a.external=/^https?:/i.test(r.newSrc); if('mimeType' in a) a.mimeType=r.type; if('hash' in a) a.hash=''; if('originalName' in a) a.originalName=r.name; ch=true; } }); }
       if(ch) el.textContent=JSON.stringify(d); }); return n; }
+  // HML 그림 짝: 문항 HML의 그림 순서 = HTML 그림 순서(문제 HML ↔ 문제·선지, 해답 HML ↔ 정답·풀이; 같은 그림을 여러 번 쓰면 한 번으로 셈)
+  async function swapHmlPlan(d,reps){ const all=swapImgs(d), out=[];
+    for(const [slot,ks] of [['question',['q','c']],['explain',['a','e']]]){ const U=[]; all.forEach(x=>{ if(ks.includes(x.slot)&&!U.includes(x.src)) U.push(x.src); });
+      for(const r of reps){ const i=U.indexOf(r.oldSrc); if(i<0) continue; if(!/^https:/i.test(r.newSrc)) throw new Error('새 그림 주소가 https가 아님');
+        const n=await hmlNatural(absSrc(r.oldSrc)); out.push({slot,pic:i,count:U.length,url:r.newSrc,r:r.nat.h/r.nat.w,oldR:n&&n.w?n.h/n.w:null,name:r.j.name}); } }
+    if(!out.length) throw new Error('문제·풀이 칸 그림이 아님'); return out; }
   const swapSig=js=>js.map(j=>j.name+':'+j.size).join('|');
   const swapGroups=()=>{ const g={}, order=[]; SW.jobs.forEach(j=>{ if(!g[j.id]){ g[j.id]=[]; order.push(j.id); } g[j.id].push(j); }); return {g,order}; };
   async function swapOne(W,id,jobs,opt,say,det){ const at=Date.now(), t0=at, step=t=>say(id+': '+t+' ('+Math.round((Date.now()-t0)/1000)+'초)');
@@ -746,7 +769,7 @@ window.__hmlAi3Build='2026-12-21 13:20';
     const pe=W.document.getElementById('questionEditorData')||jsonEls(W)[0]; let d0; try{ d0=JSON.parse(pe.textContent); }catch(e){ throw new Error('문항 문서를 읽지 못함'); }
     const o=swapOpt(), reps=[];
     for(const j of jobs){ const x=swapPick(d0,j); if(reps.some(r=>r.oldSrc===x.src)) throw man('파일 두 개가 같은 그림을 가리킴: '+j.name); reps.push({j,oldSrc:x.src,tag:x.tag}); }   // 올리기 전에 자리부터 확인
-    for(const r of reps){ step('그림 올리는 중: '+r.j.name); const up=await swapFile(r.j); r.sz=await swapSize(r.tag,up.nat,o); r.type=up.type; r.name=up.file.name; r.newSrc=await swapUpload(id,up); }
+    for(const r of reps){ step('그림 올리는 중: '+r.j.name); const up=await swapFile(r.j); r.sz=await swapSize(r.tag,up.nat,o); r.nat=up.nat; r.type=up.type; r.name=up.file.name; r.newSrc=await swapUpload(id,up); }
     const n=swapApply(W,reps); if(n<reps.length) throw new Error('문서에 그림을 넣지 못함');
     let om=null; if(!opt.dry){ try{ om=await fillOmr(W); }catch(er){ om={ok:false,msg:er.message}; } if(om&&!om.ok) throw man('OMR: '+om.msg); }
     step('HTML 편집기 여는 중'); const tab=htmlTab(W); if(!tab) throw new Error('HTML 수정 탭을 못 찾음'); tab.click();
@@ -758,7 +781,12 @@ window.__hmlAi3Build='2026-12-21 13:20';
     if(v&&v.errors&&v.errors.length) throw man('편집기 오류: '+v.errors.map(x=>x.message||x.code||x).join(' / ').slice(0,200));
     reps.forEach(r=>det.push({at,id:String(id),kind:'그림',field:r.j.bin!=null?'HML 그림 '+r.j.bin:(r.j.slot?SLOTKO[r.j.slot]:'')+(r.j.n?' '+r.j.n+'번째':''),from:r.oldSrc+(r.sz&&r.sz.cur?' ('+r.sz.cur+'px)':''),to:r.newSrc+(r.sz?' ('+r.sz.w+'×'+r.sz.h+'px)':''),note:r.j.name}));
     if(om&&om.ok&&!om.skip) det.push({at,id:String(id),kind:'OMR',field:'정답',from:'(빈칸)',to:om.msg||'',note:om.warn?'확인 필요':''});
-    if(opt.dry) return '시험';
+    let hn=''; if(opt.hml){ step('HML 그림 바꾸는 중'); let hml=null;
+      try{ hml=await swapHmlPlan(d0,reps); }catch(er){ hn=' · HML 그림은 못 바꿈('+er.message+')'; }
+      if(hml){ const he=openHwp(W); if(!he) throw Object.assign(new Error('편집기 팝업이 막힘 → 이 사이트 팝업 허용'),{stop:1});
+        try{ const dn=await hmlRun(he,hml,t=>step(t),W); hn=' · HML 그림도 바꿈('+dn.map(s=>HSLOT[s]).join('·')+')'; hml.forEach(x=>det.push({at,id:String(id),kind:'HML 그림',field:HSLOT[x.slot]+' '+(x.pic+1)+'번째',from:'',to:x.url,note:x.name})); }
+        catch(er){ try{ he.close(); }catch(x){} if(!er.manual) throw new Error('HML 그림: '+er.message); hn=' · HML 그림은 못 바꿈('+er.message+')'; } } }
+    if(opt.dry) return '시험'+hn;
     step('전체 반영 중'); const od=W.document; W.itemApplyAll(); const modal=W.document.getElementById('applyAllModal');
     try{ await waitFor(()=>modal&&modal.classList.contains('show'),6000,'반영 확인창'); }catch(er){ throw new Error('전체 반영 막힘: '+(toastOf(W)||'필수 항목·정답 등')); }
     await nap(300); modal.querySelector('[data-action-ok]').click();
@@ -770,7 +798,7 @@ window.__hmlAi3Build='2026-12-21 13:20';
     let ap=''; if(opt.approve){ step('승인 중');
       if(!isDetail(W)||!String(W.location.search).includes('itemId='+id)) await navTo(W,'/item/all/detail.donga'+Q+'itemId='+id,w=>w.document.getElementById('statusFields')&&w.document.querySelector('[data-status-save]'),'상세 화면');
       try{ ap=await approveIn(W); }catch(er){ throw Object.assign(new Error('반영됨, 승인 실패: '+er.message),{applied:1}); } }
-    return '그림 '+reps.length+'개 바꿈'+(ap?' · '+ap:''); }
+    return '그림 '+reps.length+'개 바꿈'+hn+(ap?' · '+ap:''); }
   async function swapRun(opt){ const say=t=>{ const m=box()&&box().querySelector('[data-swmsg]'); if(m) m.textContent=t; };
     if(A.batchBusy){ say('다른 일괄 작업이 돌고 있습니다.'); return; }
     const {g,order}=swapGroups(), L=SWL.get();
@@ -781,14 +809,14 @@ window.__hmlAi3Build='2026-12-21 13:20';
     try{ for(let i=0;i<todo.length;i++){ if(A.batchStop){ say('멈춤(사용자). '+ok+' 완료 · '+bad+' 건너뜀'); break; }
       const id=todo[i], det=[], sig=swapSig(g[id]); say('['+(i+1)+'/'+todo.length+'] '+id);
       try{ const t=await swapOne(W,id,g[id],opt,x=>say('['+(i+1)+'/'+todo.length+'] '+x),det);
-        if(opt.dry){ keep=true; say('시험: 작업 창의 [HTML 수정] 탭에서 새 그림과 크기를 확인하세요. 괜찮으면 그 창에서 직접 [전체 반영], 아니면 창을 닫으세요(닫으면 문항은 안 바뀜).'); break; }
+        if(opt.dry){ keep=true; say(t+' — 작업 창의 [HTML 수정] 탭에서 새 그림과 크기를, [한글(HML) 수정] 탭에서 새 캡처를 확인하세요. 괜찮으면 그 창에서 직접 [전체 반영], 아니면 창을 닫으세요(닫으면 문항은 안 바뀜).'); break; }
         await detailAdd(det); L[id]={st:'완료',msg:t,at:Date.now(),sig}; ok++; fails=0; }
       catch(er){ if(er.applied) await detailAdd(det); L[id]={st:er.applied?'반영(확인 필요)':er.manual?'직접 수정':'건너뜀',msg:er.message,at:Date.now(),sig}; bad++; if(!er.applied&&!er.manual) fails++;
         if(er.stop){ SWL.set(L); say('멈춤: '+er.message); break; }
         if(fails>=3){ SWL.set(L); say('연속 3번 실패해서 멈춤. 마지막: '+id+' '+er.message); break; } }
       SWL.set(L); } }
     finally{ A.batchBusy=false; if(!keep) try{ W.close(); }catch(e){} }
-    const m=box()&&box().querySelector('[data-swmsg]'); if(m&&!/멈춤|시험:/.test(m.textContent)) say('끝: '+ok+' 완료 · '+bad+' 건너뜀(아래 목록·기록 CSV에서 이유 확인)');
+    const m=box()&&box().querySelector('[data-swmsg]'); if(m&&!/멈춤|^시험/.test(m.textContent)) say('끝: '+ok+' 완료 · '+bad+' 건너뜀(아래 목록·기록 CSV에서 이유 확인)');
     swapList(); }
   // 크기 미리보기: 문항마다 지금 그림 → 새 그림(바뀔 크기). CMS는 읽기만 함
   async function swapPreview(){ const say=t=>{ const m=box()&&box().querySelector('[data-swmsg]'); if(m) m.textContent=t; }; const {g,order}=swapGroups(), o=swapOpt(), pre={}; let k=0;
@@ -808,12 +836,12 @@ window.__hmlAi3Build='2026-12-21 13:20';
     const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'})); a.download='그림바꾸기_기록.csv'; a.click(); }
   function swapBar(){ const el=box()&&box().querySelector('[data-swap]'); if(!el) return; const {order}=swapGroups(), L=SWL.get(), o=swapOpt(), dn=order.filter(id=>L[id]&&/^(완료|반영)/.test(L[id].st)).length;
     el.innerHTML='<details style="font-size:12px;margin-top:4px"'+(SW.open?' open':'')+'><summary style="cursor:pointer;color:#7b1fa2;font-weight:bold">그림 바꾸기'+(SW.jobs.length?' (그림 '+SW.jobs.length+'개 · 문항 '+order.length+' · 완료 '+dn+')':'')+'</summary><div style="background:#fff;border:1px solid #7b1fa2;border-radius:6px;padding:6px 8px;margin-top:4px">'+
-      '<div>새 그림 파일을 <b>문항ID로 이름</b> 지어 폴더나 zip에 넣으면, CMS에 올리고 HTML의 그림을 바꾼 뒤 <b>전체 반영</b>까지 합니다(HML 원본 그림은 안 바꿈).</div>'+
+      '<div>새 그림 파일을 <b>문항ID로 이름</b> 지어 폴더나 zip에 넣으면, CMS에 올리고 HTML의 그림을 바꾼 뒤 <b>전체 반영</b>까지 합니다. <b>HML 그림도</b>를 켜면 한글 편집기에서 HML 원본 그림도 같은 자리·같은 폭으로 바꿔 저장합니다(짝이 안 맞는 문항은 HTML만 바꾸고 기록에 남김).</div>'+
       '<div style="color:#666"><b>책 그림 자동 짝짓기</b>(그림짝짓기.bat)를 돌렸으면 <code>HML_DOWNLOAD\\그림바꾸기\\책 이름</code> 폴더를 고르면 됩니다(<code>2206168_b51.png</code> = HML 그림 51번, 애매 폴더는 안 읽음).</div>'+
       '<div style="color:#666">파일명 예: <code>2206168.png</code>(그림이 하나뿐인 문항) · <code>2206168_풀이.png</code> · <code>2206168_2.png</code>(문제→선지→정답→풀이 순서로 2번째) · <code>2206168_풀이_2.jpg</code>. jpg·png(10MB까지), bmp·gif·webp는 png로 바꿔 올림.</div>'+
       '<div style="margin-top:4px"><button data-swdir style="background:#7b1fa2;color:#fff;border:0;border-radius:4px;padding:3px 10px;font-weight:bold">그림 폴더 고르기</button> <button data-swzip>zip·그림 파일 고르기</button><input data-swin type="file" multiple accept=".zip,.png,.jpg,.jpeg,.bmp,.gif,.webp" style="display:none"></div>'+
       '<div style="margin-top:4px">크기: 지금 폭 × <input data-swsc type="number" step="0.1" min="0.5" value="'+esc(o.scale)+'" style="width:48px">배 · 최소 폭 <input data-swmn type="number" step="20" min="0" value="'+esc(o.min)+'" style="width:54px">px · 최대 폭 <input data-swmx type="number" step="20" min="100" value="'+esc(o.max)+'" style="width:54px">px · 최대 높이 <input data-swmh type="number" step="20" min="100" value="'+esc(o.maxH)+'" style="width:54px">px</div>'+
-      '<div style="margin-top:4px">이번에 <input data-swn type="number" min="1" value="'+esc(LS('hmlSwapN')||'5')+'" style="width:56px"> 문항 <label><input type="checkbox" data-swap2'+(LS('hmlAi3BatchApprove')!=='0'?' checked':'')+'> 승인(사용)까지</label></div>'+
+      '<div style="margin-top:4px">이번에 <input data-swn type="number" min="1" value="'+esc(LS('hmlSwapN')||'5')+'" style="width:56px"> 문항 <label><input type="checkbox" data-swap2'+(LS('hmlAi3BatchApprove')!=='0'?' checked':'')+'> 승인(사용)까지</label> <label><input type="checkbox" data-swhml'+(LS('hmlSwapHml')!=='0'?' checked':'')+'> HML 그림도</label></div>'+
       '<div style="margin-top:4px"><button data-swpre>크기 미리보기</button> <button data-swdry title="첫 문항만: 그림을 올리고 수정 화면에 넣은 데서 멈춤(반영은 안 함)">시험(1문항, 반영 전까지)</button> <button data-swgo style="background:#e8590c;color:#fff;border:0;border-radius:4px;padding:3px 10px;font-weight:bold">일괄 시작</button> <button data-swstop>멈춤</button> <button data-swcsv>기록 CSV</button> <button data-swclr title="기록을 지우면 다시 돌림">기록 지우기</button></div>'+
       '<div data-swmsg style="margin-top:4px;color:#333"></div><div data-swlist style="max-height:340px;overflow:auto"></div></div></details>';
     const $=q=>el.querySelector(q), say=t=>{ $('[data-swmsg]').textContent=t; };
@@ -825,7 +853,7 @@ window.__hmlAi3Build='2026-12-21 13:20';
     $('[data-swin]').onchange=e=>{ const fs=[...e.target.files].map(f=>({name:f.name,blob:f})); e.target.value=''; if(fs.length) loaded(fs).catch(er=>say('파일을 읽지 못함: '+er.message)); };
     $('[data-swpre]').onclick=()=>{ if(!SW.jobs.length){ say('먼저 그림 폴더나 zip을 고르세요.'); return; } keepOpt(); swapPreview().catch(er=>say('미리보기 실패: '+er.message)); };
     const go=dry=>{ if(A.batchBusy) return; keepOpt(); const n=dry?1:Math.max(1,parseInt($('[data-swn]').value,10)||5); if(!dry) LS('hmlSwapN',String(n)); LS('hmlAi3BatchApprove',$('[data-swap2]').checked?'1':'0');
-      swapRun({n,dry,approve:$('[data-swap2]').checked}).catch(er=>{ A.batchBusy=false; say('멈춤: '+er.message); }); };
+      LS('hmlSwapHml',$('[data-swhml]').checked?'1':'0'); swapRun({n,dry,hml:$('[data-swhml]').checked,approve:$('[data-swap2]').checked}).catch(er=>{ A.batchBusy=false; say('멈춤: '+er.message); }); };
     $('[data-swdry]').onclick=()=>go(true); $('[data-swgo]').onclick=()=>go(false);
     $('[data-swstop]').onclick=()=>{ A.batchStop=true; say('지금 문항까지 하고 멈춥니다…'); };
     $('[data-swcsv]').onclick=swapCsv;
