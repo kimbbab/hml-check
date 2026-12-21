@@ -723,7 +723,9 @@
     return {cur:cur||null,w,h:Math.max(1,Math.round(w*r))}; }
   function swapTag(tag,src,sz){ const q=v=>String(v).replace(/&/g,'&amp;').replace(/"/g,'&quot;');
     const setA=(t,a,v)=>attr(t,a)!=null?t.replace(new RegExp('(\\s'+a+'\\s*=\\s*)("[^"]*"|\'[^\']*\'|[^\\s>]+)','i'),(_,p)=>p+'"'+q(v)+'"'):t.replace(/^<img\b/i,()=>'<img '+a+'="'+q(v)+'"');
-    let t=setA(tag,'src',src); if(!sz) return t.replace(/\sheight\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/i,'');   // % 크기: 높이만 비움(새 그림 비율대로)
+    let t=setA(tag,'src',src);
+    { const st=attr(tag,'style')||''; if(/margin-(?:left|top)\s*:\s*-/i.test(st)||(/max-width\s*:\s*none/i.test(st)&&/margin-(?:left|top)\s*:/i.test(st))) return t; }   // 한 장을 잘라 보여 주는 그림(선지 ①~⑤가 한 그림): 자리·크기를 건드리면 깨지므로 주소만 바꿈
+    if(!sz) return t.replace(/\sheight\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/i,'');   // % 크기: 높이만 비움(새 그림 비율대로)
     t=setA(t,'width',sz.w); t=setA(t,'height',sz.h);
     let s=(attr(t,'style')||'').replace(/(^|;)\s*(?:width|height)\s*:[^;]*/gi,'$1').replace(/((?:^|;)\s*max-width\s*:\s*)(\d+(?:\.\d+)?)px/i,(_,a,m)=>a+Math.max(+m,sz.w)+'px').replace(/;(\s*;)+/g,';').replace(/^[;\s]+|[;\s]+$/g,'');
     return setA(t,'style',(s?s+'; ':'')+'width: '+sz.w+'px;'); }

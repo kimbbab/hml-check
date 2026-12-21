@@ -1,5 +1,5 @@
-/* HML AI 눈검수 2026-12-18 11:25 */
-window.__hmlAi3Build='2026-12-18 11:25';
+/* HML AI 눈검수 2026-12-21 13:20 */
+window.__hmlAi3Build='2026-12-21 13:20';
 // AI 눈검수(ver3): 바로 검사(ver2) 옆 칸에 'AI 눈검수' 칸을 붙임.
 // 버튼을 누르면 이 문항의 HML 캡처(문제·해답)와 HTML 내용을 AI(기본 Claude Haiku 5.5)에 보내 비교하고, 원하면 문제풀이·메타정보도 판단함.
 // API 키와 캡처 이미지는 확장(배경)에서만 다룸: 이 페이지 코드는 키를 볼 수 없음. CMS에 쓰는 것은 수정안 [붙여넣기]·[반영]을 누를 때뿐.
@@ -725,7 +725,9 @@ window.__hmlAi3Build='2026-12-18 11:25';
     return {cur:cur||null,w,h:Math.max(1,Math.round(w*r))}; }
   function swapTag(tag,src,sz){ const q=v=>String(v).replace(/&/g,'&amp;').replace(/"/g,'&quot;');
     const setA=(t,a,v)=>attr(t,a)!=null?t.replace(new RegExp('(\\s'+a+'\\s*=\\s*)("[^"]*"|\'[^\']*\'|[^\\s>]+)','i'),(_,p)=>p+'"'+q(v)+'"'):t.replace(/^<img\b/i,()=>'<img '+a+'="'+q(v)+'"');
-    let t=setA(tag,'src',src); if(!sz) return t.replace(/\sheight\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/i,'');   // % 크기: 높이만 비움(새 그림 비율대로)
+    let t=setA(tag,'src',src);
+    { const st=attr(tag,'style')||''; if(/margin-(?:left|top)\s*:\s*-/i.test(st)||(/max-width\s*:\s*none/i.test(st)&&/margin-(?:left|top)\s*:/i.test(st))) return t; }   // 한 장을 잘라 보여 주는 그림(선지 ①~⑤가 한 그림): 자리·크기를 건드리면 깨지므로 주소만 바꿈
+    if(!sz) return t.replace(/\sheight\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/i,'');   // % 크기: 높이만 비움(새 그림 비율대로)
     t=setA(t,'width',sz.w); t=setA(t,'height',sz.h);
     let s=(attr(t,'style')||'').replace(/(^|;)\s*(?:width|height)\s*:[^;]*/gi,'$1').replace(/((?:^|;)\s*max-width\s*:\s*)(\d+(?:\.\d+)?)px/i,(_,a,m)=>a+Math.max(+m,sz.w)+'px').replace(/;(\s*;)+/g,';').replace(/^[;\s]+|[;\s]+$/g,'');
     return setA(t,'style',(s?s+'; ':'')+'width: '+sz.w+'px;'); }
